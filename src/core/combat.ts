@@ -1,8 +1,9 @@
 import * as THREE from "three";
 import type { Game } from "./game";
 import { C } from "./palette";
-import { clamp, damp, rand, TAU, terrainHeight } from "./mathx";
-import { createMinionGeometry, createBoss, LPVertex, type MinionKind, type BossRig } from "./meshFactory";
+import { clamp, rand, TAU } from "./mathx";
+import { modelYaw, poseEnemy, strideAt } from "./enemyMotion";
+import { createMinionRig, createBoss, type MinionKind, type EnemyRig, type BossRig } from "./meshFactory";
 import type { ZoneDef } from "./scene";
 import { loadWolf, playWolf, type WolfAnim, type WolfProto, type WolfUnit } from "./wolfModel";
 import { StatusManager, type StatusType } from "./status";
@@ -13,6 +14,52 @@ import { codexKill } from "./codex";
 import { bountyEvent } from "./bounty";
 
 export type BossMove = "quake" | "sweep" | "charge" | "sonic";
+
+// 几何范围同时供预警和命中判定使用。冲锋沿 0.28 秒的轨迹扫出胶囊。
+const quakeRadius = 5, sweepRadius = 4.9, sweepAngle = Math.PI * 1.1, sonicRadius = 12;
+const chargeRadius = 2.2, chargeSpeed = 14, attackTime = 0.28;
+const sonicDelay = 0.55, minionAttack = 0.2, pounceTime = 0.26;
+const windup = { charge: 0.62, quake: 1.05, sweep: 1.05, sonic: 1.2 };
+
+function createWarning() {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      radius: { value: 1 }, reach: { value: 0 }, angle: { value: 0 }, yaw: { value: 0 }, progress: { value: 0 },
+    },
+    transparent: true, depthWrite: false,
+    vertexShader: `
+      varying vec2 ground;
+      uniform float yaw;
+      void main() {
+        float c = cos(yaw), s = sin(yaw);
+        ground = mat2(c,s,-s,c) * vec2(position.x, -position.y);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+      }`,
+    fragmentShader: `
+      varying vec2 ground;
+      uniform float radius, reach, angle, progress;
+      void main() {
+        vec2 p = ground;
+        p.y -= clamp(p.y, 0., reach);
+        float r = length(p);
+        float a = atan(p.x, p.y);
+        float edge = radius - r;
+        if (angle > 0.) edge = min(edge, (angle - abs(a)) * r);
+        if (edge < 0.) discard;
+        float rim = 1. - smoothstep(0.045, 0.096, edge);
+        float marks = (1. - smoothstep(.016,.042,abs(edge-.23))) * step(0.,cos(a*28.));
+        float front = 1. - smoothstep(.02,.14,abs(r-radius*progress));
+        float fill = .14 + progress*.15 + .1*step(r, radius*progress);
+        float ink = rim + .68*marks + .79*front;
+        gl_FragColor = vec4(mix(vec3(1.,.035,.018),vec3(3.,.79,.16),ink*.64), min(.96,fill+ink));
+      }`,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2 * sonicRadius, 2 * sonicRadius, 80, 80), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.visible = false;
+  mesh.renderOrder = 1;
+  return mesh;
+}
 
 export type EnemyKind = MinionKind | "boss";
 
@@ -50,6 +97,7 @@ export interface Enemy {
   tangent: number;
   /** 本帧期望位移（用于判断是否被地形顶住） */
   wantMove: number;
+  stride: ReturnType<typeof strideAt>;
   /** 状态异常 */
   status: StatusManager;
   /** 韧性（精英 / 头目）：未破防时免疫硬控 */
@@ -112,9 +160,9 @@ export interface HitOpts {
 
 interface Pool {
   kind: MinionKind;
-  mesh: THREE.InstancedMesh;
+  rig: EnemyRig;
+  parts: { node: THREE.Mesh; mesh: THREE.InstancedMesh }[];
   enemies: Enemy[];
-  colors: THREE.Color[];
 }
 
 /**
@@ -145,6 +193,10 @@ const KIND_STATS: Record<MinionKind, {
 /** 远程类小怪 */
 const isRanged = (k: MinionKind) => k === "archer" || k === "crossbow" || k === "taoist";
 
+function minionWindup(e: Enemy) {
+  return isRanged(e.kind as MinionKind) ? 0.62 : e.elite ? 0.56 : 0.46;
+}
+
 /** 脱战记忆：玩家跑出索敌圈后仍会继续追这么久 */
 const AGGRO_HOLD = 6;
 
@@ -156,11 +208,12 @@ export class EnemyManager {
   zones: { def: ZoneDef; timer: number }[] = [];
   bossRig: BossRig | null = null;
   /** 首领重生倒计时（秒） */
-  bossRespawnT = 0;
-  private teleRing!: THREE.Mesh;
-  private teleBase = 1;
-  private teleArc!: THREE.Group;
-  private dummy = new THREE.Object3D();
+  private respawn = { judge: 0, zen: 0 };
+  get bossRespawnT() {
+    return this.respawn[this.game.scenes.current === "temple" ? "zen" : "judge"];
+  }
+  private readonly rigs = new Map<"judge" | "zen", BossRig>();
+  private readonly warning = createWarning();
   private nextId = 1;
   private flashColor = new THREE.Color(0xffb0a0);
   private whiteColor = new THREE.Color(0xffffff);
@@ -181,16 +234,22 @@ export class EnemyManager {
     const kinds: MinionKind[] = ["bandit", "wolf", "archer", "elite", "brigand", "crossbow", "judge", "monk", "taoist", "bronze"];
     for (const kind of kinds) {
       const cap = caps[kind] ?? 32;
-      const geo = createMinionGeometry(kind);
-      const mat = LPVertex({ roughness: 0.9 });
-      const mesh = new THREE.InstancedMesh(geo, mat, cap);
-      mesh.castShadow = true;
-      mesh.receiveShadow = false;
-      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3).fill(1), 3);
-      mesh.frustumCulled = false;
-      this.game.scene.add(mesh);
-      this.pools.push({ kind, mesh, enemies: [], colors: [] });
+      const rig = createMinionRig(kind);
+      rig.root.scale.setScalar(KIND_STATS[kind].scale);
+      const parts: Pool["parts"] = [];
+      const colors = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3).fill(1), 3);
+      rig.root.traverse(node => {
+        if (!(node instanceof THREE.Mesh)) return;
+        const mesh = new THREE.InstancedMesh(node.geometry, node.material, cap);
+        mesh.count = 0;
+        mesh.castShadow = true;
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        mesh.instanceColor = colors;
+        mesh.frustumCulled = false;
+        this.game.scene.add(mesh);
+        parts.push({ node, mesh });
+      });
+      this.pools.push({ kind, rig, parts, enemies: [] });
     }
 
     // 异步载入恶狼模型；失败则继续用程序化低模狼
@@ -201,61 +260,27 @@ export class EnemyManager {
       })
       .catch((err) => console.warn("[wolf] 模型加载失败，回退程序化低模", err));
 
-    // 首领招式的地面预警贴片（圆形震地 / 扇形横扫）
-    const teleMat = new THREE.MeshBasicMaterial({
-      color: 0xff3a24, transparent: true, opacity: 0.22,
-      depthWrite: false, side: THREE.DoubleSide,
-    });
-    this.teleRing = new THREE.Mesh(new THREE.CircleGeometry(5.0, 40), teleMat.clone());
-    this.teleRing.rotation.x = -Math.PI / 2;
-    this.teleRing.visible = false;
-    this.game.scene.add(this.teleRing);
-
-    this.teleArc = new THREE.Group();
-    const arc = new THREE.Mesh(
-      new THREE.CircleGeometry(4.9, 30, -Math.PI * 0.55, Math.PI * 1.1),
-      teleMat.clone()
-    );
-    arc.rotation.x = -Math.PI / 2;
-    this.teleArc.add(arc);
-    this.teleArc.visible = false;
-    this.game.scene.add(this.teleArc);
+    game.scene.add(this.warning);
   }
 
-  /* ---------------- 首领预警 ---------------- */
-  private showTelegraph(e: Enemy, move: BossMove) {
-    const y = terrainHeight(e.pos.x, e.pos.z) + 0.07;
-    this.teleBase = move === "sonic" ? 2.4 : 1;
-    this.teleRing.visible = move === "quake" || move === "sonic";
-    this.teleArc.visible = move === "sweep" || move === "charge";
-    if (move === "quake") {
-      this.teleRing.position.set(e.pos.x, y, e.pos.z);
-      this.teleRing.scale.setScalar(0.35);
-    } else {
-      this.teleArc.position.set(e.pos.x, y, e.pos.z);
-      this.teleArc.rotation.y = e.yaw - Math.PI / 2;
-      this.teleArc.scale.setScalar(0.7);
+  private updateWarning(e: Enemy, move: BossMove, wind: number) {
+    const mesh = this.warning, u = mesh.material.uniforms;
+    // 预警铺在世界坐标的地形上，转向只旋转着色器内的判定图案。
+    if (!mesh.visible || mesh.position.x !== e.pos.x || mesh.position.z !== e.pos.z) {
+      mesh.position.set(e.pos.x, 0.18, e.pos.z);
+      const v = mesh.geometry.attributes.position;
+      for (let i = 0; i < v.count; i++) {
+        v.setZ(i, this.game.scenes.groundAt(e.pos.x + v.getX(i), e.pos.z - v.getY(i)));
+      }
+      v.needsUpdate = true;
     }
-  }
-
-  /** 预警贴片随蓄力进度涨满并闪烁 */
-  private pulseTelegraph(k: number) {
-    const t = Math.max(0, Math.min(1, k));
-    const pulse = 0.18 + Math.sin(t * 34) * 0.07 + t * 0.16;
-    if (this.teleRing.visible) {
-      (this.teleRing.material as THREE.MeshBasicMaterial).opacity = pulse;
-      this.teleRing.scale.setScalar((0.35 + t * 0.65) * (this.teleBase || 1));
-    }
-    if (this.teleArc.visible) {
-      const m = (this.teleArc.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial;
-      m.opacity = pulse;
-      this.teleArc.scale.setScalar(0.7 + t * 0.3);
-    }
-  }
-
-  private hideTelegraph() {
-    this.teleRing.visible = false;
-    this.teleArc.visible = false;
+    mesh.visible = true;
+    u.yaw.value = e.yaw;
+    u.radius.value = move === "sonic" ? sonicRadius : move === "sweep" ? sweepRadius :
+      move === "charge" ? chargeRadius : quakeRadius;
+    u.reach.value = move === "charge" ? chargeSpeed * attackTime : 0;
+    u.angle.value = move === "sweep" ? sweepAngle / 2 : 0;
+    u.progress.value = wind;
   }
 
   /* ---------------- 狼模型 ---------------- */
@@ -264,7 +289,7 @@ export class EnemyManager {
     let u = this.wolfUnits.get(e.id);
     if (u) return u;
     u = this.wolfProto.build();
-    u.root.position.set(e.pos.x, terrainHeight(e.pos.x, e.pos.z), e.pos.z);
+    u.root.position.set(e.pos.x, this.game.scenes.groundAt(e.pos.x, e.pos.z), e.pos.z);
     u.root.rotation.y = e.yaw;
     this.wolfUnits.set(e.id, u);
     this.game.scene.add(u.root);
@@ -280,6 +305,13 @@ export class EnemyManager {
     for (const m of u.mats) m.dispose();
   }
 
+  private poseWolf(root: THREE.Group, e: Enemy, dt: number) {
+    const leap = e.state === "attack" ? 1 - clamp(e.stateT / pounceTime, 0, 1) : 0;
+    const y = this.game.scenes.groundAt(e.pos.x, e.pos.z) + e.y;
+    root.position.set(e.pos.x, y + 0.43 * Math.sin(Math.PI * leap), e.pos.z);
+    root.rotation.set(-0.23 * Math.sin(TAU * leap), modelYaw(e, dt), 0, "YXZ");
+  }
+
   private syncWolves(dt: number) {
     if (!this.wolfProto) return;
     const p = this.game.player;
@@ -287,9 +319,7 @@ export class EnemyManager {
       if (e.kind !== "wolf" || e.state === "dead") continue;
       const u = this.ensureWolf(e);
       if (!u) continue;
-      const y = terrainHeight(e.pos.x, e.pos.z) + e.y;
-      u.root.position.set(e.pos.x, y, e.pos.z);
-      u.root.rotation.y = e.yaw;
+      this.poseWolf(u.root, e, dt);
 
       const dist = Math.hypot(p.pos.x - e.pos.x, p.pos.z - e.pos.z);
       let anim: WolfAnim = "idle";
@@ -299,14 +329,14 @@ export class EnemyManager {
       else if (e.state === "stun") { anim = "idle"; rate = 1; }
       else if (e.aggro && dist > e.atkRange) { anim = "run"; rate = 1.05; }
       else if (e.aggro) { anim = "walk"; rate = 1.2; }
-      playWolf(u, anim, 0.22, rate * e.status.speedMul);
+      playWolf(u, anim, e.state === "attack" ? 0.06 : 0.16, rate * e.status.speedMul);
 
       // 受击闪红 / 起手预警
       let er = 0, eg = 0, eb = 0;
       if (e.flash > 0) {
         er = e.flash * 0.34; eg = e.flash * 0.06; eb = e.flash * 0.04;
       } else if (e.state === "windup") {
-        const total = 0.5;
+        const total = minionWindup(e);
         const k = 1 - clamp(e.stateT / total, 0, 1);
         er = 0.03 + k * 0.13;
       }
@@ -322,7 +352,7 @@ export class EnemyManager {
 
   spawn(kind: MinionKind, pos: THREE.Vector3, level = 1, zoneId?: string): Enemy | null {
     const pool = this.poolOf(kind);
-    const cap = pool.mesh.instanceMatrix.count;
+    const cap = pool.parts[0].mesh.instanceMatrix.count;
     if (pool.enemies.length >= cap) return null;
     let slot = 0;
     while (pool.enemies.some((e) => e.slot === slot)) slot++;
@@ -356,7 +386,7 @@ export class EnemyManager {
       strafeT: rand(0.8, 2.2),
       blockedT: 0,
       tangent: Math.random() < 0.5 ? -1 : 1,
-      wantMove: 0,
+      wantMove: 0, stride: strideAt(pos.x, pos.z),
       status: new StatusManager(),
       poise: st.poise ?? 0,
       maxPoise: st.poise ?? 0,
@@ -375,12 +405,16 @@ export class EnemyManager {
   }
 
   spawnBoss(pos: THREE.Vector3, hpScale = 1, variant: "judge" | "zen" = "judge") {
-    if (!this.bossRig) {
-      this.bossRig = createBoss();
-      this.game.scene.add(this.bossRig.root);
+    if (this.bossRig) this.bossRig.root.visible = false;
+    let rig = this.rigs.get(variant);
+    if (!rig) {
+      rig = createBoss(variant);
+      this.rigs.set(variant, rig);
+      this.game.scene.add(rig.root);
     }
-    this.bossRig.root.visible = true;
-    this.bossRig.root.position.set(pos.x, terrainHeight(pos.x, pos.z), pos.z);
+    this.bossRig = rig;
+    rig.root.visible = true;
+    rig.crest.rotation.z = 0;
     const e: Enemy = {
       id: this.nextId++,
       kind: "boss",
@@ -411,7 +445,7 @@ export class EnemyManager {
       strafeT: 2,
       blockedT: 0,
       tangent: 1,
-      wantMove: 0,
+      wantMove: 0, stride: strideAt(pos.x, pos.z),
       status: new StatusManager(),
       poise: 220,
       maxPoise: 220,
@@ -424,8 +458,9 @@ export class EnemyManager {
       home: pos.clone(),
     };
     this.boss = e;
+    this.syncBoss(e, 0);
     this.list.push(e);
-    this.bossRespawnT = 0;
+    this.respawn[variant] = 0;
     this.game.ui.bossHp(1);
     this.game.audio.roar();
     return e;
@@ -564,21 +599,23 @@ export class EnemyManager {
 
   /** 模型预览时隐藏全部敌兵 */
   setVisible(v: boolean) {
-    for (const p of this.pools) p.mesh.visible = v;
+    for (const p of this.pools) for (const part of p.parts) part.mesh.visible = v;
     for (const u of this.wolfUnits.values()) u.root.visible = v;
     if (this.bossRig) this.bossRig.root.visible = v && !!this.boss;
+    if (!v) this.warning.visible = false;
   }
 
   clear() {
     for (const id of [...this.wolfUnits.keys()]) this.releaseWolf(id);
     this.list.length = 0;
     this.zones.length = 0;
-    for (const p of this.pools) p.enemies.length = 0;
+    for (const p of this.pools) {
+      p.enemies.length = 0;
+      for (const part of p.parts) part.mesh.count = 0;
+    }
     if (this.bossRig) this.bossRig.root.visible = false;
     this.boss = null;
-    this.hideTelegraph();
-    this.teleRing.visible = false;
-    this.teleArc.visible = false;
+    this.warning.visible = false;
   }
 
   /* ---------------- 伤害 ---------------- */
@@ -605,20 +642,20 @@ export class EnemyManager {
         e.poise = Math.max(0, e.poise - 24);
         if (e.poise <= 0) {
           e.poise = e.maxPoise;
-          this.game.showDamage(e.pos.clone().setY(terrainHeight(e.pos.x, e.pos.z) + 2.1), "破 韧", "crit");
+          this.game.showDamage(e.pos.clone().setY(this.game.scenes.groundAt(e.pos.x, e.pos.z) + 2.1), "破 韧", "crit");
           this.game.audio.hit(true);
         }
       }
       if (e.dummyKind === "light") {
         e.y = Math.min(2.2, e.y + 0.32);
         e.flash = 1;
-        this.game.showDamage(e.pos.clone().setY(terrainHeight(e.pos.x, e.pos.z) + 2.4), "击 飞", "chain");
+        this.game.showDamage(e.pos.clone().setY(this.game.scenes.groundAt(e.pos.x, e.pos.z) + 2.4), "击 飞", "chain");
       }
       const dmg = Math.max(1, Math.round(d));
       e.flash = 1;
       e.dummyTotal = (e.dummyTotal ?? 0) + dmg;
       e.dummyHits = (e.dummyHits ?? 0) + 1;
-      const hp = e.pos.clone().setY(terrainHeight(e.pos.x, e.pos.z) + 1.35);
+      const hp = e.pos.clone().setY(this.game.scenes.groundAt(e.pos.x, e.pos.z) + 1.35);
       this.game.effects.spark(hp, crit ? 10 : 5, 0xffe6b0, crit ? 7 : 5);
       this.game.showDamage(hp, `${dmg}`, crit ? "crit" : "");
       if (e.dummyHits % 5 === 0) {
@@ -637,7 +674,7 @@ export class EnemyManager {
       const dot = (vx / len) * Math.sin(e.yaw) + (vz / len) * Math.cos(e.yaw);
       if (dot > 0.35) {
         amount *= 0.5;
-        this.game.showDamage(e.pos.clone().setY(terrainHeight(e.pos.x, e.pos.z) + 2.0), "格挡", "");
+        this.game.showDamage(e.pos.clone().setY(this.game.scenes.groundAt(e.pos.x, e.pos.z) + 2.0), "格挡", "");
       }
     }
 
@@ -718,7 +755,7 @@ export class EnemyManager {
     }
 
     const isElite = e.elite || e.boss;
-    const hitPos = e.pos.clone().setY(terrainHeight(e.pos.x, e.pos.z) + e.y + (e.boss ? 2.2 : isElite ? 1.6 : 1.05));
+    const hitPos = e.pos.clone().setY(this.game.scenes.groundAt(e.pos.x, e.pos.z) + e.y + (e.boss ? 2.2 : isElite ? 1.6 : 1.05));
     this.game.effects.spark(hitPos, crit ? 12 : 6, opts.color ?? (isBackstab ? 0xffd166 : C.paperDim), crit ? 8 : 5.5);
     this.game.showDamage(hitPos, `${dmg}`, crit ? (isBackstab ? "backstab" : "crit") : "");
     if (resisted) this.game.showDamage(hitPos.clone().setY(hitPos.y + 0.42), "霸体·免疫", "resist");
@@ -753,8 +790,8 @@ export class EnemyManager {
     if (zen) e.weakT = dur;
     const y = e.elite ? 2.2 : 1.6;
     this.game.effects.ring(e.pos, 0.4, 3.4, 0xffd166, 0.7);
-    this.game.effects.spark(e.pos.clone().setY(terrainHeight(e.pos.x, e.pos.z) + y), 22, 0xffd166, 8, 0.8, 1.2);
-    this.game.showDamage(e.pos.clone().setY(terrainHeight(e.pos.x, e.pos.z) + y + 0.5), "破 防", "crit");
+    this.game.effects.spark(e.pos.clone().setY(this.game.scenes.groundAt(e.pos.x, e.pos.z) + y), 22, 0xffd166, 8, 0.8, 1.2);
+    this.game.showDamage(e.pos.clone().setY(this.game.scenes.groundAt(e.pos.x, e.pos.z) + y + 0.5), "破 防", "crit");
     this.game.audio.metal();
     this.game.screenShake(0.45);
   }
@@ -764,11 +801,11 @@ export class EnemyManager {
     if (e.state === "dead") return;
     e.hp -= dmg;
     this.game.showDamage(
-      e.pos.clone().setY(terrainHeight(e.pos.x, e.pos.z) + 1.2),
+      e.pos.clone().setY(this.game.scenes.groundAt(e.pos.x, e.pos.z) + 1.2),
       `${Math.round(dmg)}`,
       "bleed"
     );
-    this.game.effects.spark(e.pos.clone().setY(terrainHeight(e.pos.x, e.pos.z) + 0.9), 2, 0x8f2f37, 2, 1, 0.7);
+    this.game.effects.spark(e.pos.clone().setY(this.game.scenes.groundAt(e.pos.x, e.pos.z) + 0.9), 2, 0x8f2f37, 2, 1, 0.7);
     if (e.hp <= 0) this.kill(e, rpgStore.getState());
   }
 
@@ -794,8 +831,8 @@ export class EnemyManager {
       this.game.audio.roar();
       this.bossRig!.root.visible = false;
       this.boss = null;
-      this.hideTelegraph();
-      this.bossRespawnT = 90;
+      this.warning.visible = false;
+      this.respawn[e.bossVariant ?? "judge"] = 90;
       this.dropBossLoot(pos);
       this.game.onBossHp(0);
     }
@@ -841,7 +878,8 @@ export class EnemyManager {
     const alive = this.list;
     const col = this.game.scenes.collision;
 
-    if (this.bossRespawnT > 0) this.bossRespawnT = Math.max(0, this.bossRespawnT - dt);
+    this.respawn.judge = Math.max(0, this.respawn.judge - dt);
+    this.respawn.zen = Math.max(0, this.respawn.zen - dt);
 
     // 把敌兵同步进碰撞世界，供玩家推挤（圆形身体）
     col.dynamic.length = 0;
@@ -888,6 +926,7 @@ export class EnemyManager {
           if (type === "KNOCKUP" && e.y <= 0.02) e.state = "chase";
         }
       );
+      if (e.hp <= 0) continue;
       const launch = e.status.consumeLaunch();
       if (launch > 0) {
         e.vy = Math.max(e.vy, launch);
@@ -915,7 +954,11 @@ export class EnemyManager {
         halos.show(e.id, e.pos, e.elite ? 2.4 : 1.85);
       }
 
-      if (e.boss) { this.updateBoss(e, dt); continue; }
+      if (e.boss) {
+        this.updateBoss(e, dt);
+        this.syncBoss(e, dt);
+        continue;
+      }
 
       // 物理
       e.pos.addScaledVector(e.vel, dt);
@@ -961,7 +1004,7 @@ export class EnemyManager {
         }
         if (e.stateT <= 0) {
           e.state = "attack";
-          e.stateT = e.kind === "wolf" ? 0.26 : 0.2;
+          e.stateT = e.kind === "wolf" ? pounceTime : minionAttack;
           if (isRanged(e.kind as MinionKind)) {
             const speed = e.kind === "crossbow" ? 22 : 16;
             this.game.projectiles.spawnArrow(
@@ -1089,13 +1132,13 @@ export class EnemyManager {
           else if (dist > e.detect * 0.92) move = 1;
           else strafe = e.strafe;                 // 射程内保持游走，不停在原地
           if (e.cd <= 0 && dist < e.detect) {
-            e.state = "windup"; e.stateT = 0.62;
+            e.state = "windup"; e.stateT = minionWindup(e);
           }
         } else {
           if (dist > e.atkRange * 0.9) move = 1;
           else if (e.cd > 0.18) strafe = e.strafe; // 冷却中绕圈找角度，而不是站着挨打
           if (e.cd <= 0 && dist < e.atkRange + 0.5) {
-            e.state = "windup"; e.stateT = e.elite ? 0.56 : 0.46;
+            e.state = "windup"; e.stateT = minionWindup(e);
           }
         }
       } else if (homeDist > 1.2) {
@@ -1172,16 +1215,43 @@ export class EnemyManager {
 
     this.syncWolves(dt);
     this.updateZones(dt);
-    this.syncInstances();
+    this.syncInstances(dt);
+  }
+
+  private syncBoss(e: Enemy, dt: number) {
+    const rig = this.bossRig!;
+    const zen = e.bossVariant === "zen", charged = e.state === "windup";
+    const power = e.phase === 2 ? 1 : 0;
+    if (zen) {
+      rig.crest.rotation.z += dt * (0.24 + power * 0.58 + (charged ? 0.86 : 0));
+      rig.crest.scale.setScalar(1 + 0.16 * power + 0.035 * Math.sin(e.timer * 4));
+      rig.crest.material.emissive.setHex(power ? 0xff5420 : 0xffaa31);
+      rig.crest.material.emissiveIntensity = 0.48 + power + (charged ? 1.1 : 0);
+    } else {
+      rig.crest.material.emissive.setHex(0xff4422);
+      rig.crest.material.emissiveIntensity = charged ? 0.6 : 0;
+    }
+    rig.eyes.material.color.setHex(zen && !power ? 0xffb335 : 0xff3818).multiplyScalar(charged ? 7 : 3);
+    const move = e.bossMove ?? "sweep";
+    const sonic = move === "sonic";
+    const elapsed = attackTime - e.stateT;
+    const active = e.state === "attack" || (sonic && e.state === "chase" && elapsed < sonicDelay * 1.65);
+    const wind = charged ? clamp(1 - e.stateT / windup[move], 0, 1) : active ? 1 : 0;
+    const release = active ? elapsed / (sonic ? sonicDelay : attackTime) : 0;
+    poseEnemy(rig, e, this.game.scenes.groundAt(e.pos.x, e.pos.z), dt, wind, release);
+    rig.glow.material.opacity = charged ? 0.12 + wind * 0.28 : 0;
+    if (charged) this.updateWarning(e, move, wind);
+    else this.warning.visible = false;
   }
 
   private updateBoss(e: Enemy, dt: number) {
-    const rig = this.bossRig!;
     const p = this.game.player;
+    e.pos.addScaledVector(e.vel, dt);
     const dx = p.pos.x - e.pos.x, dz = p.pos.z - e.pos.z;
     const dist = Math.hypot(dx, dz);
-    e.yaw = Math.atan2(dx, dz);
-    e.pos.addScaledVector(e.vel, dt);
+    if (e.state !== "attack") e.lungeDir = undefined;
+    if (!e.lungeDir) e.yaw = Math.atan2(dx, dz);
+    e.pos.y = this.game.scenes.groundAt(e.pos.x, e.pos.z);
     e.vel.multiplyScalar(Math.exp(-6 * dt));
     e.cd -= dt;
     e.stateT -= dt;
@@ -1198,44 +1268,34 @@ export class EnemyManager {
       this.game.audio.roar();
     }
 
-    rig.root.position.set(e.pos.x, terrainHeight(e.pos.x, e.pos.z) + e.y, e.pos.z);
-    rig.root.rotation.y = e.yaw;
-    rig.body.position.y = Math.sin(e.timer * 3) * 0.05;
-
-    const glow = rig.glow.material as THREE.MeshBasicMaterial;
-
+    const zen = e.bossVariant === "zen";
     if (e.state === "stun") {
-      glow.opacity = 0;
-      this.hideTelegraph();
+      e.bossMove = undefined;
       if (e.stateT <= 0) e.state = "chase";
       return;
     }
 
-    // 首领三招：蓄力 → 地面预警涨满 → 落招
+    // 首领招式：蓄力 → 地面预警涨满 → 落招
     if (e.state === "windup") {
-      rig.armR.rotation.x = -1.6;
-      rig.armR.rotation.z = 0.4;
-      glow.opacity = 0.25 + Math.sin(e.timer * 30) * 0.15;
-      const total = e.bossMove === "charge" ? 0.62 : 1.05;
-      this.pulseTelegraph(1 - Math.max(0, e.stateT) / total);
+      const move = e.bossMove ?? "sweep";
       if (e.stateT <= 0) {
-        this.hideTelegraph();
         e.state = "attack";
-        e.stateT = 0.28;
-        const move = e.bossMove ?? "sweep";
+        e.stateT = attackTime;
         if (move === "sonic") {
           // 全屏环形音波：靠闪避无敌帧 / 掠影步硬躲
-          this.game.effects.ring(e.pos, 0.6, 12, 0xd84a3a, 0.9);
+          this.game.effects.seal(e.pos, sonicRadius, 0xff783d, 0.84);
+          this.game.effects.ring(e.pos, 0.6, sonicRadius, 0xd84a3a, 0.9);
           this.game.audio.roar();
           this.game.screenShake(0.7);
           const pp = this.game.player;
-          const ex = e.pos.x, ez = e.pos.z, dmg = e.dmg;
-          this.game.scheduler.after(0.55, () => {
-            this.game.effects.ring(e.pos, 0.5, 12, 0xffcf87, 0.7);
-            this.game.effects.spark(e.pos.clone().setY(1.4), 30, 0xffcf87, 8, 1.0, 1.5);
-            if (Math.hypot(pp.pos.x - ex, pp.pos.z - ez) < 12) {
-              this.game.hurtPlayer(dmg * 1.1, e.pos);
-              const away = new THREE.Vector3(pp.pos.x - ex, 0, pp.pos.z - ez);
+          const origin = e.pos.clone(), dmg = e.dmg;
+          this.game.scheduler.after(sonicDelay, () => {
+            if (this.boss !== e || e.state === "dead") return;
+            this.game.effects.ring(origin, 0.5, sonicRadius, 0xffcf87, 0.7);
+            this.game.effects.spark(origin.clone().setY(origin.y + 1.4), 30, 0xffcf87, 8, 1.0, 1.5);
+            const away = pp.pos.clone().sub(origin).setY(0);
+            if (away.length() < sonicRadius) {
+              this.game.hurtPlayer(dmg * 1.1, origin);
               if (away.lengthSq() > 1e-4) {
                 pp.status.apply("KNOCKBACK", { dur: 0.4, dir: away.normalize(), force: 12 });
               }
@@ -1244,34 +1304,33 @@ export class EnemyManager {
           e.cd = 5.8;
         } else if (move === "quake") {
           // 震地：圆形范围
-          this.game.effects.ring(e.pos, 0.6, 5.2, 0xff5a3c, 0.6);
-          this.game.effects.spark(e.pos.clone().setY(0.2), 26, 0xd8a657, 9, 0.9, 1.6);
+          this.game.effects.fracture(e.pos, quakeRadius, 0xff631d);
+          this.game.effects.ring(e.pos, 0.6, quakeRadius, 0xff5a3c, 0.6);
+          this.game.effects.spark(e.pos.clone().setY(e.pos.y + 0.2), 26, 0xd8a657, 9, 0.9, 1.6);
           this.game.screenShake(0.9);
           this.game.audio.ultimate("blast");
-          if (dist < 5.0) this.game.hurtPlayer(e.dmg * 1.3, e.pos);
+          if (dist < quakeRadius) this.game.hurtPlayer(e.dmg * 1.3, e.pos);
           e.cd = 2.4;
         } else if (move === "sweep") {
           // 横扫：前方扇形
-          this.game.effects.sweep(e.pos, e.yaw, 4.7, Math.PI * 1.1, 0xff5a3c, 0.4);
+          this.game.effects.sweep(e.pos, e.yaw, sweepRadius, sweepAngle, 0xff5a3c, 0.4);
           this.game.audio.slash(1.4, 0.7);
           const fx = Math.sin(e.yaw), fz = Math.cos(e.yaw);
           const dot = dist > 0.01 ? ((p.pos.x - e.pos.x) / dist) * fx + ((p.pos.z - e.pos.z) / dist) * fz : 1;
-          if (dist < 4.9 && dot > Math.cos(Math.PI * 0.55)) this.game.hurtPlayer(e.dmg, e.pos);
+          if (dist < sweepRadius && dot > Math.cos(sweepAngle / 2)) this.game.hurtPlayer(e.dmg, e.pos);
           e.cd = 1.9;
         } else {
           // 冲锋
           e.lungeDir = new THREE.Vector3(dx, 0, dz).normalize();
           e.cd = 2.6;
         }
-        glow.opacity = 0;
       }
       return;
     }
     if (e.state === "attack") {
-      rig.armR.rotation.x = -0.4;
       if (e.lungeDir) {
-        e.pos.addScaledVector(e.lungeDir, 14 * dt);
-        if (dist < 2.2) {
+        e.pos.addScaledVector(e.lungeDir, chargeSpeed * Math.min(dt, e.stateT + dt));
+        if (Math.min(dist, Math.hypot(e.pos.x - p.pos.x, e.pos.z - p.pos.z)) < chargeRadius) {
           this.game.hurtPlayer(e.dmg * 1.1, e.pos);
           e.lungeDir = undefined;
         }
@@ -1280,85 +1339,73 @@ export class EnemyManager {
       return;
     }
 
-    rig.armR.rotation.x = damp(rig.armR.rotation.x, -0.3, 8, dt);
-    rig.armR.rotation.z = damp(rig.armR.rotation.z, 0, 8, dt);
-
     if (e.aggro) {
       if (dist > 3.4) {
         e.pos.x += (dx / (dist || 1)) * e.speed * dt;
         e.pos.z += (dz / (dist || 1)) * e.speed * dt;
       } else if (e.cd <= 0) {
-        const zen = e.bossVariant === "zen";
         if (zen && e.phase === 2 && Math.random() < 0.42) {
           e.bossMove = "sonic";
           e.state = "windup";
-          e.stateT = 1.2;
         } else {
           const roll = Math.random();
           e.bossMove = zen
             ? (roll < 0.3 ? "sweep" : roll < 0.72 ? "charge" : "quake")
             : (roll < 0.4 ? "quake" : roll < 0.78 ? "sweep" : "charge");
           e.state = "windup";
-          e.stateT = e.bossMove === "charge" ? 0.62 : 1.05;
         }
-        this.showTelegraph(e, e.bossMove);
+        e.stateT = windup[e.bossMove];
       }
     }
   }
 
-  private syncInstances() {
-    const d = this.dummy;
-    for (const pool of this.pools) {
-      // 狼改用 glTF 骨骼模型后，实例化池只作加载失败时的兜底
-      if (pool.kind === "wolf" && this.wolfProto) {
-        pool.mesh.count = 0;
-        continue;
-      }
-      let n = pool.enemies.length;
-      for (let i = 0; i < n; i++) {
-        const e = pool.enemies[i];
-        const bob = e.kind === "wolf" ? Math.abs(Math.sin(e.timer * 8)) * 0.12 : Math.sin(e.timer * 5) * 0.05;
-        d.position.set(e.pos.x, terrainHeight(e.pos.x, e.pos.z) + e.y + bob, e.pos.z);
-        d.rotation.set(0, e.yaw, 0);
-        const st = KIND_STATS[e.kind as MinionKind];
-        const lungeLean = e.state === "attack" ? 0.22 : 0;
-        d.rotation.x = lungeLean;
-        const windupScale = e.state === "windup" ? 1 + Math.sin(e.timer * 26) * 0.04 : 1;
-        const sc = e.dummy ? 0 : st.scale;
-        d.scale.set(sc, sc * windupScale, sc);
-        d.updateMatrix();
-        pool.mesh.setMatrixAt(i, d.matrix);
+  private syncInstances(dt: number) {
+    for (const { kind, rig, parts, enemies } of this.pools) {
+      // 同一槽位的各个部件共用颜色，木桩和已有骨骼模型的狼不占绘制槽位。
+      const batch = parts[0].mesh;
+      let n = 0;
+      for (const e of enemies) {
+        if (e.dummy || (kind === "wolf" && this.wolfProto)) continue;
+        const i = n++;
+        const wind = e.state === "windup" ? 1 - e.stateT / minionWindup(e) : e.state === "attack" ? 1 : 0;
+        if (kind === "wolf") {
+          this.poseWolf(rig.root, e, dt);
+        } else {
+          const release = e.state === "attack" ? 1 - e.stateT / minionAttack : 0;
+          poseEnemy(rig, e, this.game.scenes.groundAt(e.pos.x, e.pos.z), dt, wind, release);
+        }
+        rig.root.updateMatrixWorld(true);
+        for (const { node, mesh } of parts) mesh.setMatrixAt(i, node.matrixWorld);
 
         const col = this.flashColor;
         if (e.flash > 0) {
           col.copy(this.whiteColor).lerp(this.warnColor, e.flash * 0.85);
-          pool.mesh.setColorAt(i, col);
+          batch.setColorAt(i, col);
         } else if (e.status.stunned) {
           // 眩晕：泛金
           col.copy(e.baseColor).lerp(this.stunColor, 0.55);
-          pool.mesh.setColorAt(i, col);
+          batch.setColorAt(i, col);
         } else if (e.status.has("SLOW")) {
           // 迟缓：泛青蓝
           col.copy(e.baseColor).lerp(this.slowColor, 0.35);
-          pool.mesh.setColorAt(i, col);
+          batch.setColorAt(i, col);
         } else if (e.status.has("ARMOR_BREAK")) {
           // 破甲：泛赤
           col.copy(e.baseColor).lerp(this.breakColor, 0.3);
-          pool.mesh.setColorAt(i, col);
+          batch.setColorAt(i, col);
         } else if (e.state === "windup") {
-          const total = e.elite ? 0.7 : 0.5;
-          const k = 1 - clamp(e.stateT / total, 0, 1);
-          col.copy(e.baseColor).lerp(this.warnColor, 0.3 + k * 0.55);
-          pool.mesh.setColorAt(i, col);
+          col.copy(e.baseColor).lerp(this.warnColor, 0.3 + wind * 0.55);
+          batch.setColorAt(i, col);
         } else {
-          pool.mesh.setColorAt(i, e.baseColor);
+          batch.setColorAt(i, e.baseColor);
         }
       }
-      pool.mesh.count = n;
-      pool.mesh.instanceMatrix.needsUpdate = true;
-      if (pool.mesh.instanceColor) pool.mesh.instanceColor.needsUpdate = true;
+      for (const { mesh } of parts) {
+        mesh.count = n;
+        if (n) mesh.instanceMatrix.needsUpdate = true;
+      }
+      if (n && batch.instanceColor) batch.instanceColor.needsUpdate = true;
     }
-    void this.flashColor;
   }
 }
 
@@ -1390,13 +1437,14 @@ interface Projectile {
 export class ProjectileSystem {
   game: Game;
   private pools: Record<ProjKind, { mesh: THREE.InstancedMesh; items: Projectile[] }>;
+  private tails: THREE.InstancedMesh;
   private dummy = new THREE.Object3D();
 
   constructor(game: Game, arrowGeo: THREE.BufferGeometry, shurikenGeo: THREE.BufferGeometry) {
     this.game = game;
     const mk = (geo: THREE.BufferGeometry, cap: number, color: number, additive = false) => {
       const mat = new THREE.MeshStandardMaterial({
-        color, flatShading: true, metalness: 0.5, roughness: 0.4,
+        color, vertexColors: !!geo.attributes.color, flatShading: true, metalness: 0.32, roughness: 0.4,
         emissive: additive ? new THREE.Color(color) : new THREE.Color(0x000000),
         emissiveIntensity: additive ? 1.2 : 0,
       });
@@ -1412,8 +1460,24 @@ export class ProjectileSystem {
       arrow: mk(arrowGeo, 72, 0xe8e2d2),
       shuriken: mk(shurikenGeo, 64, 0xd6dde3),
       orb: mk(new THREE.IcosahedronGeometry(0.18, 0), 32, 0xffd28a, true),
-      spear: mk(new THREE.ConeGeometry(0.1, 0.9, 4), 8, 0xd8d2c4),
+      spear: mk(new THREE.ConeGeometry(0.14, 1.18, 4), 8, 0xff9b69, true),
     };
+    // 所有弹道共用一批渐隐的梭形轨迹，头部跟随弹道而非飞镖的自转。
+    const tail = new THREE.ConeGeometry(1, 1, 5).rotateX(-Math.PI / 2).translate(0, 0, -0.5);
+    const fade: number[] = [];
+    for (let i = 0; i < tail.attributes.position.count; i++) {
+      const k = 1 + tail.attributes.position.getZ(i);
+      fade.push(k, k, k);
+    }
+    tail.setAttribute("color", new THREE.Float32BufferAttribute(fade, 3));
+    const slots = Object.values(this.pools).reduce((sum, pool) => sum + pool.mesh.instanceMatrix.count, 0);
+    this.tails = new THREE.InstancedMesh(tail, new THREE.MeshBasicMaterial({
+      transparent: true, vertexColors: true, blending: THREE.AdditiveBlending, depthWrite: false,
+    }), slots);
+    this.tails.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.tails.count = 0;
+    this.tails.frustumCulled = false;
+    game.scene.add(this.tails);
   }
 
   private add(kind: ProjKind, p: Omit<Projectile, "slot" | "hit"> & { hit?: Set<number> }) {
@@ -1430,7 +1494,7 @@ export class ProjectileSystem {
     return this.add("arrow", {
       kind: "arrow", pos, vel: dir.clone().normalize().multiplyScalar(speed),
       life: 2.4, radius: 0.24, dmg, owner, pierce, gravity: 0, spin: 0,
-      color: new THREE.Color(0xffe0b0), onHit, extra,
+      color: new THREE.Color(owner === "enemy" ? 0xff513b : 0xffcd67).multiplyScalar(1.95), onHit, extra,
     });
   }
 
@@ -1438,7 +1502,7 @@ export class ProjectileSystem {
     return this.add("shuriken", {
       kind: "shuriken", pos: pos.clone(), vel: dir.clone().normalize().multiplyScalar(speed),
       life: 1.8, radius: 0.3, dmg, owner: "player", pierce: 0, gravity: 0, spin: 26,
-      color: new THREE.Color(0xdff2ff), onHit, extra,
+      color: new THREE.Color(0x28d9ff).multiplyScalar(2.5), onHit, extra,
     });
   }
 
@@ -1446,7 +1510,7 @@ export class ProjectileSystem {
     return this.add("spear", {
       kind: "spear", pos: pos.clone(), vel: dir.clone().normalize().multiplyScalar(speed),
       life: 1.4, radius: 0.4, dmg, owner: "player", pierce: 3, gravity: 0, spin: 0,
-      color: new THREE.Color(0xffd28a), onHit, extra,
+      color: new THREE.Color(0xff481c).multiplyScalar(3), onHit, extra,
     });
   }
 
@@ -1459,6 +1523,7 @@ export class ProjectileSystem {
   }
 
   clear() {
+    this.tails.count = 0;
     for (const k of Object.keys(this.pools) as ProjKind[]) {
       this.pools[k].items.length = 0;
       this.pools[k].mesh.count = 0;
@@ -1467,6 +1532,7 @@ export class ProjectileSystem {
 
   update(dt: number) {
     const enemies = this.game.enemies.alive();
+    let tailIndex = 0;
     for (const k of Object.keys(this.pools) as ProjKind[]) {
       const pool = this.pools[k];
       for (let i = pool.items.length - 1; i >= 0; i--) {
@@ -1502,9 +1568,9 @@ export class ProjectileSystem {
             }
           }
         }
-        if (p.pos.y < terrainHeight(p.pos.x, p.pos.z) + 0.1) {
+        if (p.pos.y < this.game.scenes.groundAt(p.pos.x, p.pos.z) + 0.1) {
           if (p.kind === "arrow" || p.kind === "shuriken") {
-            this.game.effects.spark(p.pos.clone().setY(0.1), 4, 0xbfb8a6, 3);
+            this.game.effects.spark(p.pos, 4, 0xbfb8a6, 3);
             dead = true;
           }
         }
@@ -1519,19 +1585,17 @@ export class ProjectileSystem {
       for (const p of pool.items) {
         const d = this.dummy;
         d.position.copy(p.pos);
-        if (p.kind === "arrow") {
-          const yaw = Math.atan2(p.vel.x, p.vel.z);
-          const pitch = -Math.atan2(p.vel.y, Math.hypot(p.vel.x, p.vel.z));
-          d.rotation.set(pitch, yaw, 0, "YXZ");
-        } else if (p.kind === "shuriken") {
-          d.rotation.set(p.life * p.spin, p.life * p.spin * 1.4, 0);
-        } else if (p.kind === "spear") {
-          const yaw = Math.atan2(p.vel.x, p.vel.z);
-          const pitch = -Math.atan2(p.vel.y, Math.hypot(p.vel.x, p.vel.z));
-          d.rotation.set(pitch + Math.PI / 2, yaw, 0, "YXZ");
-        } else {
-          d.rotation.set(p.life * 6, p.life * 8, 0);
-        }
+        const yaw = Math.atan2(p.vel.x, p.vel.z);
+        const pitch = -Math.atan2(p.vel.y, Math.hypot(p.vel.x, p.vel.z));
+        d.rotation.set(pitch, yaw, 0, "YXZ");
+        const width = k === "spear" ? 0.18 : k === "arrow" ? 0.066 : 0.098;
+        d.scale.set(width, width, k === "spear" ? 3.9 : k === "orb" ? 1 : 1.78);
+        d.updateMatrix();
+        this.tails.setMatrixAt(tailIndex, d.matrix);
+        this.tails.setColorAt(tailIndex++, p.color);
+        if (k === "shuriken") d.rotation.set(0.32, p.life * p.spin, 0);
+        else if (k === "spear") d.rotation.x += Math.PI / 2;
+        else if (k === "orb") d.rotation.set(p.life * 6, p.life * 8, 0);
         d.scale.setScalar(1);
         d.updateMatrix();
         pool.mesh.setMatrixAt(n, d.matrix);
@@ -1539,6 +1603,11 @@ export class ProjectileSystem {
       }
       pool.mesh.count = n;
       pool.mesh.instanceMatrix.needsUpdate = true;
+    }
+    this.tails.count = tailIndex;
+    if (tailIndex) {
+      this.tails.instanceMatrix.needsUpdate = true;
+      this.tails.instanceColor!.needsUpdate = true;
     }
   }
 }

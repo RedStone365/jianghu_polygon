@@ -8,10 +8,10 @@ import { StatusManager } from "./status";
 import { snowDmgMul, snowRank, snowWindow } from "./xinfa";
 import { codexSeeAffixes, codexSeeWeapon } from "./codex";
 import { buffBonus } from "./buff";
-import type { WeaponId } from "./palette";
-import { clamp, damp, rand, terrainHeight, TAU } from "./mathx";
+import { WEAPONS, type WeaponId } from "./palette";
+import { angleLerp, clamp, damp, lerp, smoothstep, TAU } from "./mathx";
 
-type AnimKind = "none" | "slash" | "thrust" | "shoot" | "slam" | "cast";
+type AnimKind = "none" | "slash" | "swipe" | "thrust" | "shoot" | "slam" | "cast";
 
 const GRIP: Record<WeaponId, { rot: [number, number, number]; pos: [number, number, number]; scale?: number }> = {
   greatsword: { rot: [1.62, 0, 0.12], pos: [0, -0.02, 0] },
@@ -27,6 +27,26 @@ const GRIP: Record<WeaponId, { rot: [number, number, number]; pos: [number, numb
   dagger: { rot: [2.05, 0, 0], pos: [0, 0, 0] },
 };
 
+// 按脚踝目标反解两段腿骨。腿与髋是同级节点，屈膝时要同步降低腿根。
+function placeFoot(
+  thigh: THREE.Group, shin: THREE.Group, foot: THREE.Group,
+  hip: number, x: number, z: number, lift: number, pivot: number
+) {
+  // 支撑脚反向补偿髋部的旋转，保持脚踝在地面上的位置。
+  x += thigh.position.x * (Math.cos(pivot) - 1);
+  z -= thigh.position.x * Math.sin(pivot);
+  const a = -shin.position.y, b = -foot.position.y;
+  const down = hip - 0.04 - lift;
+  const d2 = x * x + down * down + z * z;
+  const knee = Math.acos(clamp((d2 - a * a - b * b) / (2 * a * b), -1, 1));
+  const bend = Math.atan2(b * Math.sin(knee), a + b * Math.cos(knee));
+  thigh.position.y = hip;
+  thigh.rotation.set(-Math.atan2(z, Math.hypot(x, down)) - bend, 0, Math.atan2(x, down), "ZXY");
+  shin.rotation.x = knee;
+  foot.rotation.set(-thigh.rotation.x - knee + lift * 0.9, 0, -thigh.rotation.z);
+  if (pivot) foot.rotateY(pivot);
+}
+
 export class Player {
   game: Game;
   rig: HeroRig;
@@ -41,6 +61,9 @@ export class Player {
   maxQi = 100;
 
   stats: Stats = playerStats(null);
+  private offhand: WeaponModel | null = null;
+  private gripPoint = new THREE.Vector3();
+  private bowRotation = new THREE.Quaternion();
   weapons: [WeaponModel | null, WeaponModel | null] = [null, null];
   activeSlot: 0 | 1 = 0;
 
@@ -63,7 +86,15 @@ export class Player {
   animDur = 0.4;
   animSide = 1;
   jumpY = 0;
-  lean = 0;
+  private guard = 0;
+  private impactPhase = 0.35;
+  private stepPhase = 0;
+  private stepZ = 0;
+  private stepX = 0;
+  private dashPose = 0;
+  private pivot: { from: number; arc: number; t: number } | null = null;
+  private turn = 0;
+  private shoulderTurn = 0;
 
   // 弓蓄力
   drawing = false;
@@ -79,7 +110,7 @@ export class Player {
 
   // 隐匿
   stealthT = 0;
-  private savedOpacity: { mat: THREE.Material; op: number; tr: boolean }[] = [];
+  private savedOpacity: { mat: THREE.Material; op: number; tr: boolean; depthWrite: boolean }[] = [];
 
   // 速度（供二级动画使用）
   readonly velocity = new THREE.Vector3();
@@ -91,6 +122,7 @@ export class Player {
   constructor(game: Game) {
     this.game = game;
     this.rig = new WuxiaCharacterBuilder(this.palette).build();
+    this.rig.armR.rotation.order = this.rig.armL.rotation.order = "YXZ";
     game.scene.add(this.rig.root);
     this.equip(this.activeSlot, true);
     this.pos.set(0, this.game.scenes.groundAt(0, 0), 0);
@@ -111,6 +143,12 @@ export class Player {
     return new THREE.Vector3(Math.sin(this.facing), 0, Math.cos(this.facing));
   }
 
+  get cutting() {
+    if (this.anim !== "slash") return false;
+    const t = (1 - this.animT / this.animDur) / this.impactPhase;
+    return t >= 0.64 && t <= 1.38;
+  }
+
   get weapon(): WeaponModel | null {
     return this.weapons[this.activeSlot];
   }
@@ -125,55 +163,55 @@ export class Player {
       this.activeSlot = slot;
     }
 
-    // 卸下旧兵器（易武时）
-    if (makeActive && prevSlot !== slot) {
-      const prev = this.weapons[prevSlot];
-      if (prev) {
-        this.rig.sockets.handR.remove(prev.group);
-        this.disposeModel(prev);
-        this.weapons[prevSlot] = null;
-      }
-    }
-    if (this.weapons[slot]) {
-      this.rig.sockets.handR.remove(this.weapons[slot]!.group);
-      this.disposeModel(this.weapons[slot]!);
-      this.weapons[slot] = null;
-    }
     if (slot !== this.activeSlot) {
       this.refreshStats();
       return;
     }
+    const hidden = this.savedOpacity.length > 0;
+    if (hidden) this.setStealth(false);
+    const previous = this.weapons[prevSlot];
+    if (previous) this.disposeModel(previous);
+    if (this.offhand) this.disposeModel(this.offhand);
+    this.weapons[prevSlot] = this.offhand = null;
 
     const id: WeaponId = item?.weaponId ?? "greatsword";
-    const model = createWeapon(id);
-    const g = GRIP[id];
-    model.group.rotation.set(g.rot[0], g.rot[1], g.rot[2]);
-    model.group.position.set(g.pos[0], g.pos[1], g.pos[2]);
-    if (g.scale) model.group.scale.setScalar(g.scale);
-    this.rig.sockets.handR.add(model.group);
-    this.weapons[slot] = model;
-    this.applyUpgradeGlow(model, item?.plus ?? 0);
+    this.guard = 0;
+    if (this.anim === "slash") this.anim = "swipe";
+    this.game.trailTimer = 0;
+    this.game.trail.clear();
+    this.game.trail.color.set(WEAPONS[id].accent);
+    this.drawing = false;
+    this.drawT = 0;
+    const mount = (leftHand: boolean) => {
+      const model = createWeapon(id, { leftHand });
+      const grip = GRIP[id];
+      model.group.rotation.set(...grip.rot);
+      model.group.position.set(...grip.pos);
+      if (grip.scale) model.group.scale.multiplyScalar(grip.scale);
+      const socket = leftHand ? this.rig.sockets.handL : this.rig.sockets.handR;
+      socket.add(model.group);
+      attachUpgradeAura(model, item?.plus ?? 0);
+      return model;
+    };
+    this.weapons[slot] = mount(false);
+    if (id === "dagger" || id === "knuckles") this.offhand = mount(true);
+    if (hidden) this.setStealth(true);
     this.refreshStats();
     // 图鉴：兵器与词缀
     if (item) {
       codexSeeWeapon(item.weaponId);
       codexSeeAffixes(item.affixes.map((a) => a.key));
     }
-    this.tintBlade(item?.rarity ?? 0);
     if (!silent) {
-      this.game.onWeaponSwapped(id);
+      this.game.onWeaponSwapped();
     }
   }
 
-  /** 强化 +3 / +6 起，按兵器实际轮廓生成流光壳 */
-  private applyUpgradeGlow(model: WeaponModel, plus: number) {
-    attachUpgradeAura(model, plus);
-  }
-
   private disposeModel(m: WeaponModel) {
+    m.group.removeFromParent();
     m.group.traverse((o) => {
       const mesh = o as THREE.Mesh;
-      if (mesh.isMesh) {
+      if (mesh.isMesh || (o as THREE.Line).isLine) {
         mesh.geometry.dispose();
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         mats.forEach((x) => x.dispose());
@@ -183,7 +221,7 @@ export class Player {
 
   private tintBlade(rarity: number) {
     const colors = [0xd8dde3, 0xd6e8d2, 0xcadcff, 0xe3ccff, 0xffd6a0];
-    for (const w of this.weapons) {
+    for (const w of [this.weapon, this.offhand]) {
       w?.bladeMats.forEach((m) => {
         m.emissive = new THREE.Color(colors[rarity]).multiplyScalar(0.05 + rarity * 0.1);
       });
@@ -245,11 +283,13 @@ export class Player {
     return true;
   }
 
-  startAnim(kind: AnimKind, dur: number, side = 1) {
+  startAnim(kind: AnimKind, dur: number, side = 1, impact = dur * 0.35) {
+    if (kind === "slash") this.game.trail.clear();
     this.anim = kind;
     this.animDur = dur;
     this.animT = dur;
     this.animSide = side;
+    this.impactPhase = impact / dur;
   }
 
   /** 抛物线跃向目标点（y(t) = 4H·t(1-t)） */
@@ -327,7 +367,7 @@ export class Player {
         if (m.isMesh) {
           const mat = m.material as THREE.MeshStandardMaterial;
           if (!this.savedOpacity.some((s) => s.mat === mat)) {
-            this.savedOpacity.push({ mat, op: mat.opacity, tr: mat.transparent });
+            this.savedOpacity.push({ mat, op: mat.opacity, tr: mat.transparent, depthWrite: mat.depthWrite });
           }
           mat.transparent = true;
           mat.opacity = 0.25;
@@ -339,7 +379,7 @@ export class Player {
         const mat = s.mat as THREE.MeshStandardMaterial;
         mat.opacity = s.op;
         mat.transparent = s.tr;
-        mat.depthWrite = true;
+        mat.depthWrite = s.depthWrite;
       }
       this.savedOpacity = [];
     }
@@ -361,8 +401,7 @@ export class Player {
       this.jumpY = 0;
       this.pos.y = this.game.scenes.groundAt(this.pos.x, this.pos.z);
       this.rig.root.position.set(this.pos.x, this.pos.y, this.pos.z);
-      this.rig.root.rotation.y = this.facing;
-      this.animate(dt, true);
+      this.animate(dt, true, this.facing);
       return;
     }
 
@@ -392,10 +431,8 @@ export class Player {
 
     // 朝向：鼠标指向（施法/攻击时立即对齐）
     if (this.dashing <= 0) {
-      const target = aimAngle;
-      let diff = ((target - this.facing + Math.PI) % TAU + TAU) % TAU - Math.PI;
       const rate = this.anim !== "none" ? 18 : 13;
-      this.facing += diff * Math.min(1, rate * dt);
+      this.facing = angleLerp(this.facing, aimAngle, Math.min(1, rate * dt));
     } else {
       this.facing = Math.atan2(this.dashDir.x, this.dashDir.z);
     }
@@ -439,16 +476,51 @@ export class Player {
     }
     this.pos.y = this.game.scenes.groundAt(this.pos.x, this.pos.z);
     this.rig.root.position.set(this.pos.x, this.pos.y + this.jumpY, this.pos.z);
-    this.rig.root.rotation.y = this.facing;
-
-    this.animate(dt, moving);
+    this.animate(dt, moving, aimAngle);
   }
 
   private rootPos() {
     return new THREE.Vector3(this.pos.x, this.pos.y, this.pos.z);
   }
 
-  private animate(dt: number, moving: boolean) {
+  // facing 仍负责瞄准和命中，模型在原地转身时分两拍换支撑脚。
+  private turnBody(dt: number, aim: number, running: boolean) {
+    const root = this.rig.root;
+    const from = root.rotation.y;
+    const combat = this.anim !== "none" || this.drawing;
+    if (this.preview || this.dashing || this.leap || this.pos.distanceToSquared(this.prevPos) > 4) {
+      this.pivot = null;
+      this.turn = this.shoulderTurn = 0;
+      root.rotation.y = this.facing;
+      return 0;
+    }
+
+    const gap = angleLerp(from, this.facing, 1) - from;
+    if (running || combat) {
+      this.pivot = null;
+      root.rotation.y += gap * (1 - Math.exp(-(combat ? 32 : 18) * dt));
+    } else {
+      if (!this.pivot && Math.abs(gap) > 0.42) {
+        const target = gap + angleLerp(this.facing, aim, 1) - this.facing;
+        const arc = clamp(target, -Math.PI / 2, Math.PI / 2);
+        if (Math.abs(arc) > 0.42) this.pivot = { from, arc, t: 0 };
+      }
+      const step = this.pivot;
+      if (step) {
+        // 鼠标回拉时沿原路收脚，不必先把这一拍转完。
+        const mid = step.from + step.arc / 2;
+        const back = (angleLerp(mid, aim, 1) - mid) * step.arc < 0;
+        step.t = clamp(step.t + (back ? -dt : dt) / 0.18, 0, 1);
+        root.rotation.y = step.from + step.arc * smoothstep(0, 1, step.t);
+        if (step.t === 0 || step.t === 1) this.pivot = null;
+      }
+    }
+    const delta = root.rotation.y - from;
+    this.turn = damp(this.turn, dt ? clamp(delta / (dt * 10), -1, 1) : 0, 21, dt);
+    return clamp(gap - delta, -1.1, 1.1);
+  }
+
+  private animate(dt: number, moving: boolean, aim: number) {
     const rig = this.rig;
 
     // 速度（世界坐标），供二级动画做滞后飘动
@@ -463,92 +535,251 @@ export class Player {
       );
       if (this.velocity.length() > 30) this.velocity.setLength(30);
     }
+    const running = moving && !this.dashing && !this.leap && this.velocity.lengthSq() > 0.01;
+    const look = this.turnBody(dt, aim, running);
     this.prevPos.copy(this.pos);
+    const heading = rig.root.rotation.y;
+    rig.updateSecondary(dt, this.velocity, running, heading, this.turn);
 
-    // 二级动画：呼吸 / 走跑 / 斗笠系带 / 马尾 / 下摆 / 玉佩（弹簧阻尼）
-    rig.updateSecondary(dt, this.velocity, moving && this.anim === "none", this.facing);
-
-    // 气场
     const auraMat = rig.aura.material as THREE.MeshBasicMaterial;
     auraMat.opacity = Math.max(0, auraMat.opacity - dt * 2.6);
     rig.aura.scale.setScalar(1 + (1 - auraMat.opacity) * 0.4);
 
-    // 手臂基础姿态
-    let armRx = -0.32, armRz = 0.16, armRy = 0, armLx = -0.24, armLz = -0.16, armLy = 0;
-    let bodyYaw = 0;
+    // 步频按实际位移推进，碰墙、减速和边走边打都不再原地踏步。
+    const moveSpeed = running ? this.velocity.length() : 0;
+    const reach = 0.16 + 0.3 * Math.min(1, moveSpeed / this.baseSpeed);
+    this.stepPhase = (this.stepPhase + Math.min(moveSpeed, 10) * dt / (rig.root.scale.x * reach)) % TAU;
+    const scale = running ? reach / Math.max(moveSpeed, 1.5) : 0;
+    const sin = Math.sin(heading), cos = Math.cos(heading);
+    const { x, z } = this.velocity;
+    const localZ = (x * sin + z * cos) * scale, localX = (x * cos - z * sin) * scale;
+    this.stepZ = damp(this.stepZ, localZ, 24, dt);
+    this.stepX = damp(this.stepX, localX, 24, dt);
+    this.dashPose = damp(this.dashPose, this.dashing > 0 ? 1 : 0, this.dashing > 0 ? 34 : 16, dt);
+    const dash = this.dashPose;
+    const run = Math.hypot(this.stepZ, this.stepX) / 0.46;
+    const step = Math.sin(this.stepPhase), beat = Math.cos(this.stepPhase);
+    const swing = step * run;
+    const air = this.leap?.H ? this.jumpY / this.leap.H : 0;
+    const hurt = Math.sin(Math.PI * Math.min(1, this.hurtT / 0.23));
+    const id = this.game.weaponId;
+    const bow = id === "bow";
 
+    // 行走时肩髋反向摆动，动作结束后混回当前步态，而不是先回到站姿。
+    let lean = 0.45 * this.stepZ + dash * 0.69 - hurt * 0.19;
+    let yaw = -0.17 * swing + dash * 0.22;
+    let roll = -this.stepX * 0.38 + hurt * 0.14;
+    let grip = 0, shift = 0, cutPose = 0;
+    let stance = 0.4 * dash + 0.28 * air;
+    let drop = run * (0.02 + 0.09 * beat * beat) + 0.23 * dash + 0.08 * hurt;
+    let armRx = (bow ? -0.75 : -0.18) - 0.38 * swing;
+    let armLx = (bow || this.offhand ? -0.52 : -0.14) + 0.57 * swing;
+    let armRy = -0.32 * this.turn, armLy = -0.18 * this.turn, armRz = bow ? 0.42 : 0.21, armLz = -0.21;
+    let elbowR = -0.19 - 0.42 * run, elbowL = -0.24 - 0.72 * run;
+    let pitch = -0.24 + 0.12 * swing, wristYaw = 0;
     if (this.dashing > 0) {
-      armRx = -0.9; armRz = 0.5; armLx = -0.7; armLz = -0.5;
-      bodyYaw = 0.2;
+      armRx = -0.52; armRy = 2.52; armRz = 0.12;
+      armLx = -1.1; armLz = -0.65; elbowL = -1.05;
+      pitch = 1.18;
     }
 
-    if (this.anim !== "none" && this.animT > 0) {
-      this.animT -= dt;
+    // 长按时留在上一剑的收势，冷却间隙只保留姿势，不延长攻击或减速。
+    if (this.dashing || this.preview || (this.anim !== "slash" && this.anim !== "none")) this.guard = 0;
+    if (!this.game.leftDown) this.guard = Math.max(0, this.guard - 7 * dt);
+    const pose = this.anim === "none" && this.guard ? "slash" : this.anim;
+    if (pose !== "none") {
+      this.animT = Math.max(0, this.animT - dt);
       const p = clamp(1 - this.animT / this.animDur, 0, 1);
-      const e = p < 0.42 ? Math.pow(p / 0.42, 0.65) : 1 - Math.pow((p - 0.42) / 0.58, 2) * 0.55;
-      switch (this.anim) {
+      const t = p / this.impactPhase; // t = 1 对应技能的命中帧
+      const weight = this.drawing ? 1 : smoothstep(0, 0.45, t) * (1 - smoothstep(0.65, 1, p));
+      const drive = smoothstep(0.48, 1, t);
+      const side = this.animSide;
+      const blend = (from: number, to: number) => lerp(from, to, weight);
+      switch (pose) {
         case "slash": {
-          armRy = (0.9 - 2.1 * e) * this.animSide;
-          armRx = -1.35 - Math.sin(p * Math.PI) * 0.25;
-          armRz = 0.35;
-          armLx = -0.9; armLz = -0.5;
-          bodyYaw = (0.35 - e * 0.7) * this.animSide;
-          this.lean = Math.sin(p * Math.PI) * 0.14;
+          const heavy = id === "greatsword" || id === "odachi";
+          // 跨过命中时刻的这一帧取正中姿势，低帧率也不跳过接触点。
+          const at = t >= 1 && t - dt / (this.animDur * this.impactPhase) < 1 ? 1 : t;
+          if (p > 0.55 && this.game.leftDown) this.guard = Math.min(1, this.guard + 14 * dt);
+          const extend = drive * (1 - smoothstep(1.04, 1.47, at));
+          lean = blend(lean, -0.14 + drive * (heavy ? 0.46 : 0.32) + 0.12 * extend);
+          shift = weight * (heavy ? 0.14 : 0.08) * (1.5 * drive - 0.5);
+          stance += weight * side * (heavy ? 0.32 : 0.2);
+          drop += weight * ((heavy ? 0.12 : 0.06) + 0.1 * drive);
+
+          const arc = side * (0.67 + 0.33 * weight);
+          const push = drive * weight;
+          cutPose = Math.max(weight, this.guard);
+          const upper = (from: number, to: number) => lerp(from, to, cutPose);
+          const turn = arc * (1 - 2 * smoothstep(0.56, 1.34, at));
+          const cut = arc * (1 - 2 * smoothstep(heavy ? 0.73 : 0.645, 1.42, at));
+          yaw = upper(yaw, turn * (heavy ? 1.06 : 0.61));
+          roll = upper(roll, -0.13 * turn);
+          armRx = upper(armRx, -1.05 - 0.53 * extend - 0.26 * cut);
+          elbowR = upper(elbowR, -0.88 + 0.65 * extend + 0.23 * push);
+          if (heavy) {
+            grip = cutPose;
+            armRz = upper(armRz, 0);
+            armRy = upper(armRy, -0.61 + 0.23 * cut);
+            wristYaw = cutPose * ((id === "odachi" ? 0.55 : 0.67) + 0.44 * cut);
+            pitch = upper(pitch, -0.15 - 0.39 * cut - 0.36 * (1 - push));
+          } else {
+            armRy = upper(armRy, -0.55 + 0.72 * cut);
+            wristYaw = cutPose * ((id === "katana" ? 0.24 : 0.35) + 0.34 * cut);
+            pitch = upper(pitch, -0.11 - 0.43 * cut - 0.1 * (1 - push));
+            armLx = upper(armLx, -0.93 + 1.69 * push);
+            armLz = upper(armLz, -0.6);
+            elbowL = upper(elbowL, -0.86 + 0.58 * push);
+          }
+          break;
+        }
+        case "swipe": {
+          const cut = smoothstep(0.45, 1.4, t);
+          const turn = (1 - 2 * cut) * side;
+          yaw = blend(yaw, turn * 0.48);
+          lean = blend(lean, -0.08 + 0.28 * drive);
+          roll = blend(roll, -0.16 * turn);
+          armRx = blend(armRx, -0.72 - 0.61 * drive);
+          armRy = blend(armRy, turn * 0.98 - 0.13);
+          elbowR = blend(elbowR, -0.78 + 0.61 * drive);
+          pitch = blend(pitch, -0.6 + 0.81 * cut);
+          armLx = blend(armLx, this.offhand ? -0.92 : -0.96 + drive * 1.42);
+          armLy = blend(armLy, this.offhand ? -turn : 0.39);
+          armLz = blend(armLz, -0.48);
+          elbowL = blend(elbowL, -0.71);
+          stance += weight * side * 0.21;
+          drop += weight * (0.1 + 0.04 * drive);
           break;
         }
         case "thrust": {
-          armRx = -1.75 + e * 1.1;
-          armRz = 0.05;
-          armRy = -0.1;
-          armLx = -1.2 + e * 0.6;
-          bodyYaw = -0.2 * e;
-          this.lean = Math.sin(p * Math.PI) * 0.25;
+          const push = drive * (1 - smoothstep(0.48, 0.88, p));
+          yaw = blend(yaw, 0.26 - 0.64 * push);
+          lean = blend(lean, -0.13 + 0.55 * push);
+          armRx = blend(armRx, -0.34 - 1.52 * push);
+          armRy = blend(armRy, -0.12 + 0.31 * push);
+          elbowR = blend(elbowR, -1.18 + 1.1 * push);
+          pitch = blend(pitch, -0.08);
+          armLx = blend(armLx, -0.99 + 1.33 * push);
+          armLz = blend(armLz, -0.52);
+          elbowL = blend(elbowL, -0.85);
+          stance += weight * (0.13 + 0.26 * push);
+          drop += weight * (0.09 + 0.11 * push);
           break;
         }
         case "slam": {
-          armRx = -2.2 + e * 1.9;
-          armRz = 0.1;
-          armLx = -2.0 + e * 1.7;
-          bodyYaw = 0;
-          this.lean = Math.sin(p * Math.PI) * 0.2;
+          // 上挑由下至上；跳斩在落地帧才压低重心。
+          const rise = id === "spear";
+          const down = rise ? 1 - drive : smoothstep(0.75, 0.95, t);
+          lean = blend(lean, -0.22 + 0.84 * down);
+          yaw = blend(yaw, 0.22 - 0.36 * down);
+          armRx = blend(armRx, -1.89 + 0.75 * down);
+          armLx = blend(armLx, -1.47 + 0.58 * down);
+          armRz = blend(armRz, -0.52);
+          armLz = blend(armLz, 0.56);
+          elbowR = blend(elbowR, -0.3);
+          elbowL = blend(elbowL, -0.35);
+          pitch = blend(pitch, rise ? lerp(-0.96, 0.16, down) : lerp(-1.92, 0.26, down));
+          wristYaw = 0.57 * down * weight;
+          stance += weight * 0.32 * down;
+          drop += weight * 0.28 * down;
           break;
         }
         case "shoot": {
           const draw = this.drawing ? this.drawT : 0;
-          armLx = -1.45; armLz = -0.22; armLx += 0.02;
-          armRx = -1.25 - draw * 0.35;
-          armRz = 0.35 + draw * 0.15;
-          armRy = -0.25;
-          bodyYaw = -0.18;
+          armRx = blend(armRx, -1.42);
+          armRy = blend(armRy, -0.55 + 0.2 * draw);
+          elbowR = blend(elbowR, -0.1);
+          armLx = blend(armLx, -1.33 + 0.56 * draw);
+          armLy = blend(armLy, 1.06 + 0.36 * draw);
+          armLz = blend(armLz, -0.1);
+          elbowL = blend(elbowL, -0.42 - 1.36 * draw);
+          yaw = blend(yaw, -0.32 - 0.22 * draw);
+          stance += weight * 0.18;
+          drop += weight * 0.07;
           break;
         }
         case "cast": {
-          armRx = -1.7;
-          armLx = -1.5;
-          armRz = 0.4;
-          bodyYaw = 0;
+          armRx = blend(armRx, -1.79);
+          armLx = blend(armLx, -1.44);
+          armRz = blend(armRz, 0.72 - 0.5 * drive);
+          armLz = blend(armLz, -0.85);
+          yaw = blend(yaw, 0.36 - 0.62 * drive);
+          lean = blend(lean, -0.13 + 0.33 * drive);
+          stance += weight * 0.2;
+          drop += weight * 0.1;
           break;
         }
       }
       if (this.animT <= 0) this.anim = "none";
-    } else if (this.game.weaponId === "bow") {
-      armLx = -1.2; armLz = -0.25;
-      armRx = -0.9; armRz = 0.5;
     }
 
-    rig.armR.rotation.y = damp(rig.armR.rotation.y, armRy, 26, dt);
-    rig.armR.rotation.x = damp(rig.armR.rotation.x, armRx, 22, dt);
-    rig.armR.rotation.z = damp(rig.armR.rotation.z, armRz, 20, dt);
-    rig.armL.rotation.y = damp(rig.armL.rotation.y, armLy, 18, dt);
-    rig.armL.rotation.x = damp(rig.armL.rotation.x, armLx, 18, dt);
-    rig.armL.rotation.z = damp(rig.armL.rotation.z, armLz, 18, dt);
-    rig.body.rotation.y = damp(rig.body.rotation.y, bodyYaw, 20, dt);
-    rig.body.rotation.x = damp(rig.body.rotation.x, this.lean, 16, dt);
-    this.lean = damp(this.lean, 0, 8, dt);
+    const bank = clamp(this.turn + (localX - this.stepX) * 2, -1, 1) * run;
+    roll -= 0.21 * bank;
+    drop += 0.09 * Math.max(Math.abs(bank), Math.abs(localZ - this.stepZ) * run);
+    let pivotR = 0, pivotL = 0, raiseR = 0, raiseL = 0;
+    if (this.pivot) {
+      const { from, arc, t } = this.pivot;
+      const first = smoothstep(0, 0.5, t), second = smoothstep(0.5, 1, t);
+      const right = arc > 0 ? first : second, left = arc > 0 ? second : first;
+      pivotR = from + arc * right - heading;
+      pivotL = from + arc * left - heading;
+      const lift = Math.min(0.16, Math.abs(arc) * 0.14);
+      raiseR = lift * Math.sin(Math.PI * right);
+      raiseL = lift * Math.sin(Math.PI * left);
+      drop += 0.105 * Math.sin(Math.PI * t);
+    }
+    rig.body.position.x = 0.32 * (raiseL - raiseR);
+    const hip = 0.86 - drop;
+    rig.body.position.y -= drop;
+    rig.body.position.z = rig.thighR.position.z = rig.thighL.position.z = shift;
+    stance *= 1 - run;
+    const spread = Math.abs(stance) * 0.32;
+    // 横移时双脚前后错开，避免交叉穿模。
+    const stride = stance - step * this.stepZ + Math.abs(this.stepX) * 0.34;
+    const lateral = step * this.stepX * 0.54;
+    const liftR = 0.26 * run * Math.max(0, 0.43 - beat) + air * 0.38 + 0.12 * dash;
+    const liftL = 0.26 * run * Math.max(0, 0.43 + beat) + air * 0.22 + 0.18 * dash;
+    placeFoot(rig.thighR, rig.shinR, rig.footR, hip, spread - lateral + raiseR * 0.62, stride - shift, liftR + raiseR, pivotR);
+    placeFoot(rig.thighL, rig.shinL, rig.footL, hip, -spread + lateral - raiseL * 0.62, -stride - shift, liftL + raiseL, pivotL);
+
+    const rate = this.anim === "none" ? 20 : Math.max(28, 14 / this.animDur);
+    const follow = 1 - (1 - cutPose) * Math.exp(-rate * dt);
+    rig.armR.rotation.set(lerp(rig.armR.rotation.x, armRx, follow),
+      lerp(rig.armR.rotation.y, armRy, follow), lerp(rig.armR.rotation.z, armRz, follow));
+    rig.forearmR.rotation.x = lerp(rig.forearmR.rotation.x, elbowR, follow);
+    rig.handR.rotation.x = lerp(rig.handR.rotation.x, pitch - armRx - elbowR - lean, follow);
+    rig.handR.rotation.y = lerp(rig.handR.rotation.y, wristYaw, follow);
+    rig.body.rotation.set(lerp(rig.body.rotation.x, lean * 0.35, follow),
+      lerp(rig.body.rotation.y, yaw * 0.4, follow), lerp(rig.body.rotation.z, roll, follow));
+    this.shoulderTurn = this.anim === "none" ? damp(this.shoulderTurn, look * 0.62, 24, dt) : look;
+    const glance = clamp(look - this.shoulderTurn, -0.72, 0.72);
+    rig.torso.rotation.set(rig.body.rotation.x * 1.85, rig.body.rotation.y * 1.5 + this.shoulderTurn, 0);
+    rig.head.rotation.set(-rig.body.rotation.x * 1.6, -rig.body.rotation.y * 1.8 + glance, -rig.body.rotation.z * 0.55);
+
+    const w = this.weapon;
+    if (grip && w) {
+      // 从剑柄上的第二握点反解左臂，避免转腰时左手离柄。
+      const target = w.group.localToWorld(this.gripPoint.set(0, -0.2, 0));
+      rig.torso.worldToLocal(target).sub(rig.armL.position);
+      const a = -rig.forearmL.position.y, b = -rig.handL.position.y;
+      const elbow = Math.acos(clamp((target.lengthSq() - a * a - b * b) / (2 * a * b), -1, 1));
+      const bend = Math.atan2(b * Math.sin(elbow), a + b * Math.cos(elbow));
+      const { x, y, z } = target;
+      armLx = lerp(armLx, bend - Math.atan2(Math.hypot(x, z), -y), grip);
+      armLy = lerp(armLy, Math.atan2(x, z), grip);
+      armLz *= 1 - grip;
+      elbowL = lerp(elbowL, -elbow, grip);
+    }
+    rig.armL.rotation.set(lerp(rig.armL.rotation.x, armLx, follow),
+      lerp(rig.armL.rotation.y, armLy, follow), lerp(rig.armL.rotation.z, armLz, follow));
+    rig.forearmL.rotation.x = lerp(rig.forearmL.rotation.x, elbowL, follow);
+    rig.handL.rotation.x = lerp(rig.handL.rotation.x, this.offhand ? -0.4 - armLx - elbowL - lean : 0, follow);
 
     // 弓弦蓄力（顶点 0=上梢 1=中点 2=下梢；+Z 为身体一侧）
-    const w = this.weapon;
     if (w?.string) {
+      // 持弓时抵消手臂俯仰，让箭与瞄准方向一致。
+      rig.sockets.handR.getWorldQuaternion(w.group.quaternion).invert()
+        .multiply(this.bowRotation.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, this.facing + Math.PI));
       const arr = w.string.array as Float32Array;
       const baseZ = arr[2];
       const pull = this.drawing ? this.drawT * 0.34 : 0;
@@ -562,5 +793,6 @@ export class Player {
 
     // 强化流光脉动
     if (w?.aura) w.aura.uniforms.uTime.value = this.game.time;
+    if (this.offhand?.aura) this.offhand.aura.uniforms.uTime.value = this.game.time;
   }
 }

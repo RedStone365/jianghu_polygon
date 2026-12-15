@@ -79,9 +79,9 @@ export class Environment {
   }
 
   private buildLights() {
-    this.scene.add(new THREE.HemisphereLight(0xd8e4de, 0x424a3a, 0.5));
+    this.scene.add(new THREE.HemisphereLight(0xc7e6ff, 0x849187, 1.28));
 
-    const sun = new THREE.DirectionalLight(0xffd9a0, 2.15);
+    const sun = new THREE.DirectionalLight(0xffebc8, 2.35);
     sun.position.set(60, 88, 46);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
@@ -95,7 +95,7 @@ export class Environment {
     sun.shadow.normalBias = 0.035;
     this.scene.add(sun);
 
-    const fill = new THREE.DirectionalLight(0x8fa8bb, 0.34);
+    const fill = new THREE.DirectionalLight(0x99ceff, 0.86);
     fill.position.set(-26, 18, -30);
     this.scene.add(fill);
 

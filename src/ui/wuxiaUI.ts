@@ -381,8 +381,7 @@ export class WuxiaUI {
         equipItem(slot, item);
         removeFromInventory(uid);
         if (old) addToInventory(old);
-        this.game.player.equip(slot, true, true);
-        this.game.onWeaponSwapped(item.weaponId);
+        this.game.player.equip(slot);
         this.game.audio.pickup(item.rarity);
         this.game.toast(`已装备 ${item.name}`);
         this.game.autosave();

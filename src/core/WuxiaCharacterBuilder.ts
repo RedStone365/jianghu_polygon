@@ -23,9 +23,9 @@ export interface Palette {
 
 export const PALETTES: Record<PaletteKey, Palette> = {
   wanderer: {
-    name: "浪客青", outer: 0x3f5566, inner: 0xf2ecde, trim: 0x93a9b4,
-    sash: 0xc04851, pants: 0x2b3339, hat: 0xc4a86e, skin: 0xd9b28f,
-    hair: 0x1d1a18, metal: 0x9aa2aa, jade: 0x7fa88f, leather: 0x6b4a32,
+    name: "浪客青", outer: 0x245575, inner: 0xfff4db, trim: 0xeac282,
+    sash: 0xc43739, pants: 0x233449, hat: 0xe3b674, skin: 0xd9b28f,
+    hair: 0x1d1a18, metal: 0xd8b375, jade: 0x5de6d6, leather: 0x6b4a32,
   },
   brocade: {
     name: "锦衣红", outer: 0x8f2f37, inner: 0xf7ecd8, trim: 0xd8a657,
@@ -77,7 +77,7 @@ export interface HeroRig {
   setPalette(key: PaletteKey): void;
   setOutline(on: boolean): void;
   flashHit(): void;
-  updateSecondary(dt: number, velocity: THREE.Vector3, moving: boolean, facing: number): void;
+  updateSecondary(dt: number, velocity: THREE.Vector3, moving: boolean, facing: number, turn?: number): void;
 }
 
 /* =====================================================================
@@ -100,7 +100,7 @@ class Acc {
     rot: V3 = [0, 0, 0],
     scale: V3 | number = 1
   ) {
-    const g = geo.toNonIndexed();
+    const g = geo.index ? geo.toNonIndexed() : geo;
     const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rot[0], rot[1], rot[2]));
     const s = typeof scale === "number" ? new THREE.Vector3(scale, scale, scale) : new THREE.Vector3(...scale);
     g.applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(...pos), q, s));
@@ -197,6 +197,7 @@ function smoothNormals(geo: THREE.BufferGeometry) {
  *  构建器
  * ===================================================================== */
 export interface CharacterOptions {
+  npc?: boolean;
   /** 头饰：斗笠 / 儒巾 / 仅发髻 */
   hat?: "douli" | "guan" | "none";
   /** 长须 */
@@ -208,7 +209,7 @@ export interface CharacterOptions {
 }
 
 const DEFAULT_OPTS: Required<CharacterOptions> = {
-  hat: "douli", beard: false, apron: false, tail: true,
+  npc: false, hat: "douli", beard: false, apron: false, tail: true,
 };
 export class WuxiaCharacterBuilder {
   private opts: Required<CharacterOptions>;
@@ -241,7 +242,7 @@ export class WuxiaCharacterBuilder {
   private mount(parent: THREE.Object3D, mesh: THREE.Mesh | null, outline = true) {
     if (!mesh) return;
     parent.add(mesh);
-    if (outline) this.addOutline(mesh);
+    if (outline && !this.opts.npc) this.addOutline(mesh);
   }
 
   private addOutline(mesh: THREE.Mesh) {
@@ -255,7 +256,7 @@ export class WuxiaCharacterBuilder {
     mat.onBeforeCompile = (shader) => {
       shader.vertexShader = shader.vertexShader
         .replace("#include <common>", "#include <common>\nattribute vec3 aSmoothNormal;")
-        .replace("#include <begin_vertex>", "#include <begin_vertex>\ntransformed += aSmoothNormal * 0.012;");
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\ntransformed += aSmoothNormal * 0.016;");
     };
     const outline = new THREE.Mesh(geo, mat);
     outline.castShadow = false;
@@ -285,21 +286,21 @@ export class WuxiaCharacterBuilder {
     // 胸：带交领缺口的梯形挤出体
     const chestAcc = this.acc("outer");
     chestAcc.add(trapezoid(0.58, 0.46, 0.56, 0.24, 0.015), 0xffffff, [0, 0.56, 0]);
-    chestAcc.addAO(new THREE.CylinderGeometry(0.3, 0.28, 0.16, 8, 1), 0xffffff, 0x9a9a9a, 0.04, 0.16, [0, 0.03, 0]);
-    this.mount(torso, chestAcc.build(), false);
+    chestAcc.addAO(new THREE.CylinderGeometry(0.248, 0.26, 0.19, 8), 0xffffff, 0x939393, 0.18, -0.02, [0, 0.055, 0], [0, 0, 0], [1, 1, 0.73]);
+    this.mount(torso, chestAcc.build());
 
     // 内衬（交领 V 与袖口对比色）
     const innerAcc = this.acc("inner");
-    innerAcc.add(new THREE.BoxGeometry(0.44, 0.26, 0.05), 0xffffff, [0, 0.33, 0.107]);
+    innerAcc.add(trapezoid(0.32, 0.06, 0.29, 0.02), 0xffffff, [0, 0.56, 0.134]);
     for (const s of [-1, 1]) {
-      innerAcc.add(new THREE.BoxGeometry(0.095, 0.44, 0.035), 0xf6f6f6, [s * 0.092, 0.35, 0.128], [0, 0, s * -0.42]);
+      innerAcc.add(new THREE.BoxGeometry(0.095, 0.44, 0.035), 0xf6f6f6, [s * 0.092, 0.35, 0.146 + s * 0.003], [0, 0, s * -0.42]);
     }
     this.mount(torso, innerAcc.build(), false);
 
     // 交领包边（细金 / 素色滚边）
     const trimAcc = this.acc("trim");
     for (const s of [-1, 1]) {
-      trimAcc.add(new THREE.BoxGeometry(0.033, 0.48, 0.04), 0xffffff, [s * 0.143, 0.34, 0.133], [0, 0, s * -0.42]);
+      trimAcc.add(new THREE.BoxGeometry(0.033, 0.48, 0.04), 0xffffff, [s * 0.143, 0.34, 0.151], [0, 0, s * -0.42]);
     }
     trimAcc.add(new THREE.CylinderGeometry(0.085, 0.095, 0.06, 6), 0xffffff, [0, 0.56, 0]);
     this.mount(torso, trimAcc.build(), false);
@@ -315,12 +316,15 @@ export class WuxiaCharacterBuilder {
 
     skinAcc.add(new THREE.IcosahedronGeometry(0.172, 0), 0xffffff, [0, 0.06, 0], [0, 0, 0], [1, 1.04, 0.95]);
     skinAcc.add(new THREE.CylinderGeometry(0.128, 0.078, 0.14, 6), 0xf0e6d8, [0, -0.07, 0.01]);
-    // 手（与头皮同网格，省一次 draw call）
     this.mount(head, skinAcc.build(), false);
 
     const hairAcc = this.acc("hair");
     hairAcc.add(new THREE.IcosahedronGeometry(0.178, 0), 0xffffff, [0, 0.075, -0.052], [0, 0, 0], [1.03, 0.92, 0.92]);
     hairAcc.add(new THREE.CylinderGeometry(0.062, 0.05, 0.1, 6), 0xf0f0f0, [0, 0.2, -0.01]);
+    for (const side of [-1, 1]) {
+      hairAcc.add(new THREE.BoxGeometry(0.071, 0.016, 0.018), 0xffffff, [side * 0.059, 0.057, 0.139], [0, side * 0.25, side * 0.16]);
+      hairAcc.add(new THREE.ConeGeometry(0.04, 0.28, 4), 0xffffff, [side * 0.133, 0.025, 0.072], [Math.PI, 0, -side * 0.18]);
+    }
     this.mount(head, hairAcc.build(), false);
 
     // 发髻 + 马尾（三段弹簧链）
@@ -354,7 +358,7 @@ export class WuxiaCharacterBuilder {
     /* ---------- 头饰：斗笠 / 儒巾 / 无 ---------- */
     const douli = new THREE.Group();
     douli.position.y = 0.225;
-    douli.rotation.x = -0.2;
+    douli.rotation.x = 0.11;
     head.add(douli);
 
     if (this.opts.hat === "douli") {
@@ -369,13 +373,19 @@ export class WuxiaCharacterBuilder {
         new THREE.Vector2(0.02, 0.28),
       ];
       hatAcc.addAO(new THREE.LatheGeometry(profile, 12), 0xffffff, 0x8a7350, 0.3, -0.06);
-      // 竹编环带
-      for (const [r, y] of [[0.255, 0.172], [0.375, 0.078]] as const) {
-        hatAcc.add(new THREE.CylinderGeometry(r, r, 0.02, 12, 1, true), 0xb9a173, [0, y, 0]);
+      // 帽檐包漆，竹骨沿十二个折面从冠顶放射。
+      hatAcc.add(new THREE.CylinderGeometry(0.5, 0.51, 0.034, 12), 0x352d32, [0, -0.043, 0]);
+      hatAcc.add(new THREE.CylinderGeometry(0.49, 0.502, 0.014, 12, 1, true), 0xffe4a4, [0, -0.018, 0]);
+      hatAcc.add(new THREE.CylinderGeometry(0.093, 0.155, 0.052, 12), 0x423339, [0, 0.263, 0]);
+      hatAcc.add(new THREE.OctahedronGeometry(0.071), 0xffebae, [0, 0.302, 0]);
+      const ribs = profile.slice(1, 5).map(p => new THREE.Vector2(p.x, p.y + 0.006));
+      for (let i = 0; i < 12; i++) {
+        hatAcc.add(new THREE.LatheGeometry(ribs, 2, i * Math.PI / 6 - 0.02, 0.04), 0x956e49);
       }
-      hatAcc.add(new THREE.CylinderGeometry(0.503, 0.503, 0.016, 12, 1, true), 0x8f7b58, [0, -0.038, 0]);
-      hatAcc.add(new THREE.ConeGeometry(0.038, 0.07, 6), 0xd8c79e, [0, 0.305, 0]);
-      this.mount(douli, hatAcc.build(), false);
+      this.mount(douli, hatAcc.build());
+      const hatBand = this.acc("sash");
+      hatBand.add(new THREE.CylinderGeometry(0.158, 0.228, 0.044, 12, 1, true), 0xffffff, [0, 0.211, 0]);
+      this.mount(douli, hatBand.build(), false);
     } else if (this.opts.hat === "guan") {
       // 儒巾：软顶方巾 + 后垂巾脚
       const capAcc = this.acc("pants");
@@ -403,9 +413,9 @@ export class WuxiaCharacterBuilder {
 
     // 系带（两条，挂点可摆动）
     const strapL = new THREE.Group();
-    strapL.position.set(-0.3, 0.0, 0.15);
+    strapL.position.set(-0.3, -0.042, 0.15);
     const strapR = new THREE.Group();
-    strapR.position.set(0.3, 0.0, 0.15);
+    strapR.position.set(0.3, -0.042, 0.15);
     douli.add(strapL, strapR);
     const strapAcc = this.acc("sash");
     strapAcc.add(new THREE.BoxGeometry(0.022, 0.34, 0.012), 0xffffff, [0, -0.17, 0]);
@@ -422,6 +432,32 @@ export class WuxiaCharacterBuilder {
       }
     }
 
+    // 披领和长短两条风巾，共用腰封配色。
+    const scarf = new THREE.Group();
+    if (!this.opts.npc) {
+      const collar = this.acc("sash");
+      collar.add(new THREE.CylinderGeometry(0.165, 0.255, 0.15, 8), 0xffffff, [0, 0.578, 0], [0, 0, 0.12], [1, 1, 0.85]);
+      collar.add(new THREE.CylinderGeometry(0.19, 0.22, 0.06, 8), 0xe1cdcf, [0, 0.59, 0.01], [0, 0, -0.13]);
+      this.mount(torso, collar.build(), false);
+      scarf.position.set(-0.08, 0.56, -0.16);
+      torso.add(scarf);
+      const cloth = this.acc("sash");
+      for (const side of [-1, 1]) {
+        const strip = new THREE.PlaneGeometry(1, 1, 2, 9);
+        const v = strip.attributes.position;
+        for (let i = 0; i < v.count; i++) {
+          const t = 0.5 - v.getY(i), x = v.getX(i);
+          const width = (side < 0 ? 0.19 : 0.12) * (1.1 - t * t);
+          v.setXYZ(i, x * width + side * t * 0.23 + Math.sin(t * 6) * 0.08,
+            0.08 * Math.sin(t * 7 + side) - 0.15 * t + x * width * 0.68,
+            -t * (side < 0 ? 1.48 : 1.03) - Math.abs(x) * 0.04);
+        }
+        cloth.add(strip, side < 0 ? 0xffffff : 0xe5cbcb);
+      }
+      this.mats.sash.side = THREE.DoubleSide;
+      this.mount(scarf, cloth.build(), false);
+    }
+
     /* ---------- 手臂 ---------- */
     const mkArm = (side: 1 | -1) => {
       const shoulder = new THREE.Group();
@@ -431,11 +467,13 @@ export class WuxiaCharacterBuilder {
       const upper = this.acc("sleeve");
       upper.add(new THREE.CylinderGeometry(0.09, 0.116, 0.34, 6, 1), 0xffffff, [0, -0.18, 0]);
       upper.add(new THREE.CylinderGeometry(0.113, 0.11, 0.05, 6, 1, true), 0xe8e8e8, [0, -0.355, 0]);
-      this.mount(shoulder, upper.build(), false);
+      this.mount(shoulder, upper.build());
 
       // 肩甲
       const pad = this.acc("metal");
-      pad.add(new THREE.IcosahedronGeometry(0.11, 0), 0xffffff, [side * 0.02, 0.02, 0], [0, 0, side * 0.3], [1, 0.8, 1]);
+      pad.add(new THREE.CylinderGeometry(0.095, 0.157, 0.112, 6), 0x56606f, [side * 0.02, 0.03, 0], [0, 0, -side * 0.22]);
+      pad.add(new THREE.CylinderGeometry(0.156, 0.16, 0.025, 6), 0xffffff, [side * 0.006, -0.029, 0], [0, 0, -side * 0.22]);
+      pad.add(new THREE.OctahedronGeometry(0.058), 0xffefc8, [side * 0.132, 0.036, 0]);
       this.mount(shoulder, pad.build(), false);
 
       const elbow = new THREE.Group();
@@ -478,19 +516,20 @@ export class WuxiaCharacterBuilder {
       knee.position.y = -0.42;
       thigh.add(knee);
       const kp = this.acc("metal");
-      kp.add(new THREE.OctahedronGeometry(0.06, 0), 0xffffff, [0, 0, 0.03]);
+      kp.add(new THREE.CylinderGeometry(0.085, 0.085, 0.026, 6), 0xffffff, [0, -0.132, 0]);
+      kp.add(new THREE.OctahedronGeometry(0.047), 0xffffff, [0, -0.14, 0.073], [0, 0, 0], [0.85, 1.4, 0.5]);
       this.mount(knee, kp.build(), false);
 
       const shin = this.acc("pants");
-      shin.add(new THREE.CylinderGeometry(0.072, 0.056, 0.4, 6, 1), 0xd8d8d8, [0, -0.2, 0]);
+      shin.add(new THREE.CylinderGeometry(0.09, 0.066, 0.4, 6), 0xffffff, [0, -0.2, 0]);
       this.mount(knee, shin.build(), false);
 
       const foot = new THREE.Group();
       foot.position.y = -0.4;
       knee.add(foot);
       const fa = this.acc("pants");
-      fa.add(new THREE.BoxGeometry(0.105, 0.1, 0.19), 0x1a1a1a, [0, -0.03, 0.03]);
-      fa.add(new THREE.BoxGeometry(0.092, 0.055, 0.085), 0x2a2a2a, [0, -0.045, 0.125]);
+      fa.add(new THREE.BoxGeometry(0.14, 0.115, 0.205), 0xb5b5b5, [0, 0.018, 0.03]);
+      fa.add(new THREE.BoxGeometry(0.127, 0.077, 0.1), 0xdedede, [0, 0.006, 0.133], [-0.12, 0, 0]);
       this.mount(foot, fa.build(), false);
 
       return { thigh, knee, foot };
@@ -513,9 +552,16 @@ export class WuxiaCharacterBuilder {
 
     /* ---------- 腰封 / 玉佩 / 飘带 ---------- */
     const sashAcc = this.acc("sash");
-    sashAcc.add(new THREE.CylinderGeometry(0.258, 0.272, 0.15, 8, 1, true), 0xffffff, [0, 0.0, 0]);
+    sashAcc.add(new THREE.CylinderGeometry(0.268, 0.29, 0.15, 8), 0xffffff, [0, 0.052, 0], [0, 0, 0], [1, 1, 0.82]);
     sashAcc.add(new THREE.BoxGeometry(0.12, 0.13, 0.09), 0xf0f0f0, [0.02, -0.01, 0.25], [0, 0, 0.1]);
     this.mount(body, sashAcc.build(), false);
+    const clasp = this.acc("metal");
+    clasp.add(new THREE.BoxGeometry(0.102, 0.102, 0.04), 0xffebbd, [0.02, 0.024, 0.3], [0, 0, Math.PI / 4]);
+    for (const y of [-0.013, 0.12]) {
+      const r = y < 0 ? 0.294 : 0.272;
+      clasp.add(new THREE.CylinderGeometry(r, r, 0.017, 8, 1, true), 0xffffff, [0, y, 0], [0, 0, 0], [1, 1, 0.82]);
+    }
+    this.mount(body, clasp.build(), false);
 
     const knotRibbon = new THREE.Group();
     knotRibbon.position.set(0.04, -0.06, 0.27);
@@ -537,27 +583,35 @@ export class WuxiaCharacterBuilder {
 
     /* ---------- 下摆（前短后长 + AO 渐变） ---------- */
     const skirtF = new THREE.Group();
-    skirtF.position.set(0, -0.02, 0.02);
+    skirtF.position.set(0, 0.016, 0.178);
     body.add(skirtF);
     const sfAcc = this.acc("outer");
     sfAcc.addAO(trapezoid(0.4, 0.52, 0.44, 0.02, 0.006), 0xffffff, 0x6a6a6a, 0, -0.44);
-    this.mount(skirtF, sfAcc.build(), false);
+    this.mount(skirtF, sfAcc.build());
+    const hem = this.acc("trim");
+    hem.add(trapezoid(0.50, 0.51, 0.028, 0.012), 0xffffff, [0, -0.39, 0.018]);
+    this.mount(skirtF, hem.build(), false);
 
     const skirtB = new THREE.Group();
-    skirtB.position.set(0, -0.02, -0.02);
+    skirtB.position.set(0, 0.016, -0.18);
     body.add(skirtB);
     const sbAcc = this.acc("outer");
     sbAcc.addAO(trapezoid(0.44, 0.58, 0.6, 0.02, 0.006), 0xffffff, 0x5e5e5e, 0, -0.6);
-    this.mount(skirtB, sbAcc.build(), false);
+    this.mount(skirtB, sbAcc.build());
+    const backHem = this.acc("trim");
+    for (const side of [-1, 1]) {
+      backHem.add(new THREE.BoxGeometry(0.29, 0.026, 0.012), 0xffffff, [side * 0.14, -0.49, -0.018], [0, 0, side * 0.34]);
+    }
+    this.mount(skirtB, backHem.build(), false);
 
     // 两侧开衩小片
     for (const s of [-1, 1]) {
       const side = new THREE.Group();
-      side.position.set(s * 0.24, -0.02, 0);
-      side.rotation.y = s * 0.5;
+      side.position.set(s * 0.222, 0.016, 0);
+      side.rotation.set(0.16, s * Math.PI / 2, -0.15, "YXZ");
       body.add(side);
       const a = this.acc("outer");
-      a.addAO(trapezoid(0.15, 0.22, 0.42, 0.015, 0.004), 0xffffff, 0x707070, 0, -0.42);
+      a.addAO(trapezoid(0.35, 0.49, 0.49, 0.02, 0.004), 0xffffff, 0x707070, 0, -0.42);
       this.mount(side, a.build(), false);
     }
 
@@ -579,7 +633,7 @@ export class WuxiaCharacterBuilder {
 
     /* ---------- 真气气场 ---------- */
     const aura = new THREE.Mesh(
-      new THREE.RingGeometry(0.52, 0.74, 24),
+      new THREE.RingGeometry(0.63, 0.68, 12),
       new THREE.MeshBasicMaterial({
         color: 0xf5d489, transparent: true, opacity: 0,
         side: THREE.DoubleSide, depthWrite: false,
@@ -606,7 +660,7 @@ export class WuxiaCharacterBuilder {
     });
 
     const state: SecState = {
-      time: 0, walk: 0,
+      time: 0,
       hair: { a: 0, v: 0 },
       hairZ: { a: 0, v: 0 },
       skirtF: { a: 0, v: 0 },
@@ -620,7 +674,7 @@ export class WuxiaCharacterBuilder {
       flash: 0,
     };
     const nodes: RigNodes = {
-      tail1, tail2, tail3, strapL, strapR, knotRibbon, jadePivot, skirtF, skirtB,
+      tail1, tail2, tail3, strapL, strapR, knotRibbon, jadePivot, skirtF, skirtB, scarf,
     };
 
     const rig: HeroRig = {
@@ -643,8 +697,8 @@ export class WuxiaCharacterBuilder {
       flashHit: () => {
         state.flash = 0.4;
       },
-      updateSecondary: (dt, velocity, moving, facing) =>
-        secondary(rig, state, nodes, dt, velocity, moving, facing),
+      updateSecondary: (dt, velocity, moving, facing, turn) =>
+        secondary(rig, state, nodes, dt, velocity, moving, facing, turn),
     };
 
     return rig;
@@ -670,7 +724,6 @@ export class WuxiaCharacterBuilder {
 interface Spring { a: number; v: number }
 interface SecState {
   time: number;
-  walk: number;
   hair: Spring; hairZ: Spring;
   skirtF: Spring; skirtB: Spring;
   sideL: Spring; sideR: Spring;
@@ -683,7 +736,7 @@ interface RigNodes {
   tail1: THREE.Group; tail2: THREE.Group; tail3: THREE.Group;
   strapL: THREE.Group; strapR: THREE.Group;
   knotRibbon: THREE.Group; jadePivot: THREE.Group;
-  skirtF: THREE.Group; skirtB: THREE.Group;
+  skirtF: THREE.Group; skirtB: THREE.Group; scarf: THREE.Group;
 }
 
 function spring(s: Spring, target: number, k: number, d: number, dt: number) {
@@ -699,7 +752,7 @@ function damp(a: number, b: number, lambda: number, dt: number) {
 
 function secondary(
   rig: HeroRig, st: SecState, nodes: RigNodes, dt: number,
-  velocity: THREE.Vector3, moving: boolean, facing: number
+  velocity: THREE.Vector3, moving: boolean, facing: number, turn = 0
 ) {
   st.time += dt;
 
@@ -713,19 +766,8 @@ function secondary(
   rig.torso.position.y = 0.16 + breath * 0.012;
   rig.torso.scale.set(1 + breath * 0.008, 1 + breath * 0.014, 1 + breath * 0.008);
 
-  // 走路 / 跑步（腿部）
   const speed01 = Math.min(1, Math.hypot(velocity.x, velocity.z) / 7);
-  if (moving) st.walk += dt * (6 + speed01 * 6);
-  const swing = moving ? 0.5 * Math.min(1, speed01 + 0.35) : 0;
-  const s = Math.sin(st.walk);
-  rig.thighL.rotation.x = damp(rig.thighL.rotation.x, s * swing, 14, dt);
-  rig.thighR.rotation.x = damp(rig.thighR.rotation.x, -s * swing, 14, dt);
-  rig.shinL.rotation.x = damp(rig.shinL.rotation.x, Math.max(0, -s) * swing * 1.25, 14, dt);
-  rig.shinR.rotation.x = damp(rig.shinR.rotation.x, Math.max(0, s) * swing * 1.25, 14, dt);
-  rig.footL.rotation.x = damp(rig.footL.rotation.x, -rig.shinL.rotation.x * 0.5, 12, dt);
-  rig.footR.rotation.x = damp(rig.footR.rotation.x, -rig.shinR.rotation.x * 0.5, 12, dt);
-  // 髋部起伏
-  rig.body.position.y = 0.88 + (moving ? Math.abs(Math.sin(st.walk)) * 0.025 : 0) + breath * 0.006;
+  rig.body.position.y = 0.88 + breath * 0.006;
 
   // 发尾：向后飘 + 侧向甩
   const hairTarget = 0.06 + Math.max(0, fwd) * 0.075 + Math.max(0, -fwd) * 0.02;
@@ -747,12 +789,16 @@ function secondary(
   nodes.strapR.rotation.z = -0.06 - Math.cos(st.time * 1.4) * 0.02;
 
   // 下摆：前片小幅、后片大幅
-  const sf = spring(st.skirtF, 0.02 + Math.max(0, fwd) * 0.05 - Math.max(0, -fwd) * 0.03, 16, 6, dt);
-  const sb = spring(st.skirtB, 0.04 + Math.max(0, fwd) * 0.11 + (moving ? 0.03 : 0), 13, 5, dt);
+  const sf = spring(st.skirtF, -0.14 - speed01 * (moving ? 0.55 : 0.21), 16, 6, dt);
+  const sb = spring(st.skirtB, 0.21 + Math.min(1, Math.max(0, fwd) * 0.088), 13, 5, dt);
   nodes.skirtF.rotation.x = sf;
   nodes.skirtF.rotation.z = spring(st.sideL, -side * 0.03, 14, 6, dt);
   nodes.skirtB.rotation.x = sb;
+  nodes.skirtB.rotation.y = damp(nodes.skirtB.rotation.y, -0.42 * turn, 11, dt);
   nodes.skirtB.rotation.z = spring(st.sideR, -side * 0.05, 14, 6, dt);
+
+  nodes.scarf.rotation.x = damp(nodes.scarf.rotation.x, -0.82 + speed01 * 0.79 + Math.sin(st.time * 3.6) * 0.09, 8, dt);
+  nodes.scarf.rotation.y = damp(nodes.scarf.rotation.y, Math.sin(st.time * 2.4) * 0.16 + THREE.MathUtils.clamp(side * 0.11 - turn * 0.98, -1, 1), 8, dt);
 
   // 腰侧飘带 / 玉佩
   nodes.knotRibbon.rotation.x = spring(st.ribbon, -0.08 + Math.max(0, fwd) * 0.08, 15, 5, dt);

@@ -38,7 +38,7 @@ export class GeoBuilder {
     rot: V3 = [0, 0, 0],
     scale: V3 | number = 1
   ) {
-    const g = geo.toNonIndexed();
+    const g = geo.index ? geo.toNonIndexed() : geo;
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rot[0], rot[1], rot[2]));
     const s = typeof scale === "number" ? new THREE.Vector3(scale, scale, scale) : new THREE.Vector3(...scale);
@@ -76,11 +76,15 @@ export class GeoBuilder {
 /** 轻功残影用的水墨剪影 */
 export function createSilhouette(): THREE.BufferGeometry {
   const b = new GeoBuilder();
-  b.add(new THREE.ConeGeometry(0.52, 1.16, 8, 1, true), 0xffffff, [0, 0.58, 0]);
-  b.add(new THREE.CylinderGeometry(0.26, 0.3, 0.62, 7), 0xffffff, [0, 1.2, 0]);
-  b.add(new THREE.IcosahedronGeometry(0.19, 0), 0xffffff, [0, 1.62, 0]);
-  b.add(new THREE.ConeGeometry(0.56, 0.34, 10, 1, true), 0xffffff, [0, 1.72, 0]);
-  b.add(new THREE.CylinderGeometry(0.57, 0.5, 0.045, 10, 1, true), 0xffffff, [0, 1.56, 0]);
+  b.add(new THREE.CylinderGeometry(0.29, 0.23, 0.7, 8), 0xffffff, [0, 1.24, 0.06], [0.22, 0, 0]);
+  b.add(new THREE.CylinderGeometry(0.24, 0.38, 0.64, 8), 0xffffff, [0, 0.65, -0.17], [0.5, 0, 0]);
+  b.add(new THREE.IcosahedronGeometry(0.19), 0xffffff, [0, 1.74, 0.17]);
+  b.add(new THREE.ConeGeometry(0.5, 0.33, 12), 0xffffff, [0, 2.02, 0.21], [0.24, 0, 0]);
+  b.add(new THREE.ConeGeometry(0.12, 1.34, 4), 0xffffff, [0, 1.44, -0.68], [-1.74, 0, 0]);
+  for (const side of [-1, 1]) {
+    b.add(new THREE.CylinderGeometry(0.116, 0.08, 0.61, 5), 0xffffff, [side * 0.35, 1.22, 0.19 + side * 0.16], [-0.3 - side * 0.64, 0, side * 0.24]);
+    b.add(new THREE.CylinderGeometry(0.084, 0.06, 0.49, 5), 0xffffff, [side * 0.13, 0.28, side * 0.2 - 0.12], [-side * 0.46, 0, 0]);
+  }
   return b.build();
 }
 
@@ -189,10 +193,13 @@ export function createWeapon(id: WeaponId, opts: { leftHand?: boolean } = {}): W
 
   const steel = bladeMaterial(def.accent);
   bladeMats.push(steel);
-  const darkSteel = new THREE.MeshStandardMaterial({ color: 0x6a6f75, flatShading: true, metalness: 0.5, roughness: 0.45 });
-  const wood = LP(0x5b4230, { roughness: 0.95 });
-  const goldMat = new THREE.MeshStandardMaterial({ color: C.gold, flatShading: true, metalness: 0.55, roughness: 0.35 });
-  const redMat = LP(C.cinnabar, { roughness: 0.85 });
+  const gold = 0xffc16b, ink = 0x253048, jade = 0x36e7c6, red = 0xda3138;
+  const detail = new GeoBuilder();
+  const band = (y: number, r: number, h: number, color = gold, z = 0) =>
+    detail.add(new THREE.CylinderGeometry(r, r, h, 8), color, [0, y, z]);
+  const jewel = (x: number, y: number, z: number, r: number, color: number) =>
+    detail.add(new THREE.OctahedronGeometry(r), color, [x, y, z], [0, 0, 0], [1, 1.5, 1]);
+  let tipX = 0;
 
   const addMesh = (geo: THREE.BufferGeometry, mat: THREE.Material, pos: V3, rot?: V3) => {
     const m = new THREE.Mesh(geo, mat);
@@ -203,143 +210,104 @@ export function createWeapon(id: WeaponId, opts: { leftHand?: boolean } = {}): W
     return m;
   };
 
+  // 刃脊与两侧刃线共用原钢材，保留品质色和强化光壳。
+  function edge(o: BladeOpts, y: number, spine: number, rim: number) {
+    const g = bladeGeometry(o);
+    const colors = [];
+    const a = new THREE.Color(spine), b = new THREE.Color(rim);
+    for (let i = 0; i < g.attributes.position.count; i++) colors.push(...(i % 2 ? a : b).toArray());
+    g.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    steel.vertexColors = true;
+    addMesh(g, steel, [0, y, 0]);
+    length = y + o.length;
+    tipX = o.curve?.(1) ?? 0;
+  }
+
   switch (id) {
     /* ---------------- 1. 双手剑 ---------------- */
     case "greatsword": {
-      const g = new THREE.BoxGeometry(0.3, 2.2, 0.07, 2, 8, 1);
-      const p = g.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < p.count; i++) {
-        const y = p.getY(i);
-        const t = (y + 1.1) / 2.2;          // 0 柄 → 1 尖
-        let x = p.getX(i), z = p.getZ(i);
-        if (t > 0.72) x *= 1 - ((t - 0.72) / 0.28) * 0.94;    // 收尖
-        if (Math.abs(x) < 0.02) z *= 2.4;                      // 剑脊
-        p.setX(i, x); p.setZ(i, z);
+      edge({ length: 2.2, halfWidth: 0.16, thickness: 0.07, ridge: 0, tipStart: 0.74 }, 0.14, 0x28527a, 0xeaffff);
+      for (const side of [-1, 1]) {
+        detail.add(new THREE.ConeGeometry(0.105, 0.4, 4), gold, [side * 0.19, 0.19, 0], [0, 0, -side * 1.18]);
+        jewel(0, 0.3, side * 0.1, 0.066, 0x76efff);
       }
-      g.computeVertexNormals();
-      addMesh(g, steel, [0, 1.24, 0]);
-      addMesh(new THREE.CylinderGeometry(0.24, 0.24, 0.1, 6), goldMat, [0, 0.13, 0], [0, 0, Math.PI / 2]);
-      addMesh(new THREE.CylinderGeometry(0.05, 0.058, 0.62, 6), wood, [0, -0.2, 0]);
-      addMesh(new THREE.CylinderGeometry(0.05, 0.05, 0.16, 6), redMat, [0, -0.46, 0]);
-      addMesh(new THREE.IcosahedronGeometry(0.09, 0), goldMat, [0, -0.56, 0]);
-      length = 2.34;
+      jewel(0, 0.255, 0, 0.165, 0xc08b46);
+      for (let i = 0; i < 3; i++) jewel(0, 0.64 + i * 0.22, 0, 0.08, 0x8bffff);
+      band(-0.2, 0.053, 0.62, 0x382232);
+      band(-0.46, 0.06, 0.16, red);
+      jewel(0, -0.56, 0, 0.09, gold);
       break;
     }
 
     /* ---------------- 2. 单手剑 ---------------- */
     case "sword": {
-      const g = new THREE.BoxGeometry(0.13, 1.5, 0.035, 1, 6, 1);
-      const p = g.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < p.count; i++) {
-        const t = (p.getY(i) + 0.75) / 1.5;
-        if (t > 0.8) p.setX(i, p.getX(i) * (1 - ((t - 0.8) / 0.2) * 0.9));
-        p.setZ(i, p.getZ(i) * 2.2);
-      }
-      g.computeVertexNormals();
-      addMesh(g, steel, [0, 0.9, 0]);
-      // 飞翼剑格
+      edge({ length: 1.5, halfWidth: 0.092, thickness: 0.044, ridge: 0 }, 0.15, 0x208b94, 0xf1ffff);
+      band(-0.03, 0.05, 0.38, ink);
       for (const s of [-1, 1]) {
-        addMesh(new THREE.ConeGeometry(0.07, 0.26, 4), goldMat, [s * 0.02, 0.15, 0], [0, 0, s * 1.15]);
+        detail.add(new THREE.ConeGeometry(0.083, 0.36, 4), gold, [s * 0.15, 0.205, 0], [0, 0, -s * 1.08]);
+        jewel(0, 0.19, s * 0.055, 0.087, jade);
+        detail.add(new THREE.ConeGeometry(0.048, 0.46, 4), 0x009f9d, [s * 0.072, -0.43, 0], [0, 0, s * 0.3]);
       }
-      addMesh(new THREE.BoxGeometry(0.18, 0.045, 0.09), goldMat, [0, 0.15, 0]);
-      addMesh(new THREE.CylinderGeometry(0.035, 0.042, 0.3, 6), LP(0x2f3a45), [0, -0.02, 0]);
-      addMesh(new THREE.IcosahedronGeometry(0.055, 0), goldMat, [0, -0.18, 0]);
-      length = 1.65;
+      jewel(0, -0.23, 0, 0.081, gold);
       break;
     }
 
-    /* ---------------- 3. 双手刀（弯曲长刀） ---------------- */
-    case "odachi": {
-      const H = 2.4;
-      const g = bladeGeometry({
-        length: H,
-        halfWidth: 0.098,
-        thickness: 0.027,
-        curve: (t) => 0.24 * Math.pow(t, 1.7),
-        ridge: -0.52,
-        segments: 26,
-        tipStart: 0.87,
-        tipPower: 2.0,
-      });
-      addMesh(g, steel, [0, 0.22, 0]);
-      addMesh(new THREE.CylinderGeometry(0.13, 0.13, 0.09, 8), LP(0x3b3a38), [0, 0.21, 0], [0, 0, Math.PI / 2]);
-      addMesh(new THREE.CylinderGeometry(0.045, 0.05, 0.72, 6), LP(0x24262a), [0, -0.19, 0]);
-      for (let i = 0; i < 5; i++) {
-        addMesh(new THREE.TorusGeometry(0.052, 0.012, 3, 6), redMat, [0, 0.12 - i * 0.085, 0], [Math.PI / 2, 0, 0]);
-      }
-      length = 2.62;
-      break;
-    }
-
-    /* ---------------- 4. 单手刀（绣春刀） ---------------- */
+    case "odachi":
     case "katana": {
-      const H = 1.35;
-      const g = bladeGeometry({
-        length: H,
-        halfWidth: 0.048,
-        thickness: 0.02,
-        curve: (t) => 0.105 * Math.pow(t, 1.6),
-        ridge: -0.5,
-        segments: 20,
-        tipStart: 0.86,
-        tipPower: 1.9,
-      });
-      addMesh(g, steel, [0, 0.165, 0]);
-      addMesh(new THREE.CylinderGeometry(0.15, 0.15, 0.022, 8), LP(0x2c2c2c), [0, 0.16, 0], [0, 0, Math.PI / 2]);
-      addMesh(new THREE.CylinderGeometry(0.035, 0.04, 0.34, 6), LP(0x1f2a33), [0, -0.02, 0]);
-      addMesh(new THREE.TorusGeometry(0.04, 0.01, 3, 8), goldMat, [0, 0.09, 0], [Math.PI / 2, 0, 0]);
-      length = 1.5;
+      const long = id === "odachi";
+      const h = long ? 0.22 : 0.165;
+      edge({ length: long ? 2.4 : 1.35, halfWidth: long ? 0.14 : 0.086, thickness: long ? 0.046 : 0.032,
+        curve: t => (long ? 0.34 : 0.16) * t ** 1.7, ridge: -0.56, tipStart: 0.84, tipPower: 1.9 },
+        h, long ? 0x502341 : 0x744222, long ? 0xff8755 : 0xffe59e);
+      band(long ? -0.17 : -0.03, 0.052, long ? 0.76 : 0.42, ink);
+      band(h, long ? 0.22 : 0.17, 0.072, long ? red : gold);
+      band(h, long ? 0.233 : 0.183, 0.035, ink);
+      for (let i = 0; i < (long ? 7 : 4); i++) band(h - 0.09 * (i + 1), 0.057, 0.034, long ? red : gold);
+      if (long) {
+        // 赤铜九环的轮廓，远景也能和短刀区分。
+        for (let i = 0; i < 9; i++) {
+          const t = 0.09 + i * 0.077;
+          detail.add(new THREE.TorusGeometry(0.077, 0.019, 4, 8), gold,
+            [0.34 * t ** 1.7 - 0.166, h + 2.4 * t, 0], [0, i * 0.42, 0]);
+        }
+        jewel(0, -0.54, 0, 0.081, red);
+      } else {
+        detail.add(new THREE.TorusGeometry(0.1, 0.028, 4, 10), gold, [0, -0.3, 0]);
+        jewel(0, -0.31, 0, 0.05, red);
+      }
       break;
     }
 
-    /* ---------------- 5. 长枪 ---------------- */
     case "spear": {
-      addMesh(new THREE.CylinderGeometry(0.031, 0.037, 2.8, 6), wood, [0, 1.15, 0]);
-      addMesh(new THREE.ConeGeometry(0.085, 0.46, 4), steel, [0, 2.72, 0], [0, Math.PI / 4, 0]);
-      addMesh(new THREE.CylinderGeometry(0.055, 0.055, 0.1, 6), goldMat, [0, 2.5, 0]);
-      // 红缨一圈
+      edge({ length: 0.56, halfWidth: 0.116, thickness: 0.056, ridge: 0, tipStart: 0.18 }, 2.39, 0x526783, 0xffffff);
+      band(1.04, 0.044, 2.76, 0x55192b);
+      for (const y of [-0.31, 0.57, 0.73, 1.24, 1.4, 2.32, 2.42]) band(y, 0.06, 0.06);
+      jewel(0, -0.37, 0, 0.087, gold);
       for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * TAU;
-        addMesh(new THREE.ConeGeometry(0.028, 0.3, 3), redMat,
-          [Math.cos(a) * 0.055, 2.44, Math.sin(a) * 0.055], [Math.PI + Math.cos(a) * 0.28, a, Math.sin(a) * 0.28]);
+        const a = i * TAU / 8;
+        detail.add(new THREE.ConeGeometry(0.068, 0.48 + (i % 3) * 0.105, 4), i % 2 ? red : 0xff5b2a,
+          [Math.cos(a) * 0.103, 2.08, Math.sin(a) * 0.103], [Math.PI - 0.29, a, 0]);
       }
-      addMesh(new THREE.ConeGeometry(0.05, 0.16, 5), goldMat, [0, -0.26, 0], [Math.PI, 0, 0]);
-      length = 2.95;
       break;
     }
 
-    /* ---------------- 6. 弓 ---------------- */
     case "bow": {
-      // 弓身：握把在 -Z 侧最深，弓梢向 +Z 回弯（反曲）
-      // 约定：+Z = 弦侧 = 持弓人的身体一侧（弓弦向内）
-      const H = 0.86;
-      const limbZ = (t: number) => {
-        const belly = Math.sin(t * Math.PI);                  // 中间最深
-        const recurve = Math.pow(Math.abs(t - 0.5) * 2, 5);   // 两端回弯
-        return -0.135 * belly + 0.125 * recurve;
-      };
-      const pts: THREE.Vector3[] = [];
-      for (let i = 0; i <= 12; i++) {
-        const t = i / 12;
-        pts.push(new THREE.Vector3(0, -H + t * H * 2, limbZ(t)));
-      }
-      const curve = new THREE.CatmullRomCurve3(pts);
-      const tube = new THREE.TubeGeometry(curve, 16, 0.042, 4, false);
-      // 整体前移，让握把（最深点）落在手部原点
-      d.position.z = 0.135;
-      addMesh(tube, LP(0x6b4a2e, { roughness: 0.7 }), [0, 0, 0]);
-      // 弓梢加固 + 弦垫
+      // 反曲弓：弓把在原点，弦向 +Z 拉开。
+      const H = 0.97;
+      const limbZ = (t: number) => 0.39 * Math.sin(Math.abs(t * 2 - 1) ** 1.6 * 2.32);
+      const points = Array.from({length: 17}, (_, i) => new THREE.Vector3(0, H * (i / 8 - 1), limbZ(i / 16)));
+      const curve = new THREE.CatmullRomCurve3(points);
+      detail.add(new THREE.TubeGeometry(curve, 22, 0.065, 6), ink);
+      detail.add(new THREE.TubeGeometry(curve, 22, 0.024, 4), gold, [0, 0, -0.061]);
+      band(0, 0.076, 0.34, red);
       for (const s of [-1, 1]) {
-        addMesh(new THREE.CylinderGeometry(0.05, 0.045, 0.09, 5), goldMat,
-          [0, s * (H - 0.02), limbZ(s > 0 ? 0.98 : 0.02)], [0, 0, 0]);
+        band(s * 0.18, 0.087, 0.053, gold, 0.052);
+        jewel(0, s * H, limbZ(0), 0.082, gold);
+        for (let i = 0; i < 3; i++) {
+          detail.add(new THREE.ConeGeometry(0.091 - i * 0.012, 0.38 - i * 0.052, 4), i === 1 ? jade : gold,
+            [0, s * (0.41 + i * 0.15), 0.05 + i * 0.09], [s * 1.1 - Math.PI / 2, 0, 0]);
+        }
       }
-      // 缠绳握把（正握弓臂）
-      addMesh(new THREE.CylinderGeometry(0.052, 0.052, 0.3, 8), redMat, [0, 0, -0.005]);
-      addMesh(new THREE.CylinderGeometry(0.058, 0.058, 0.02, 8), goldMat, [0, 0.15, -0.005]);
-      addMesh(new THREE.CylinderGeometry(0.058, 0.058, 0.02, 8), goldMat, [0, -0.15, -0.005]);
-      // 箭台
-      addMesh(new THREE.BoxGeometry(0.03, 0.02, 0.07), darkSteel, [0.0, 0.0, -0.06]);
-
       // 弓弦（顶点 0=上梢 1=中点 2=下梢）
       const tipZ = limbZ(0);
       const sGeo = new THREE.BufferGeometry();
@@ -359,15 +327,15 @@ export function createWeapon(id: WeaponId, opts: { leftHand?: boolean } = {}): W
         LP(0x9a7a52, { roughness: 0.8 })
       );
       shaft.rotation.x = Math.PI / 2;
-      shaft.position.z = -0.16;
+      shaft.position.z = -0.475;
       nock.add(shaft);
       const head = new THREE.Mesh(new THREE.ConeGeometry(0.026, 0.12, 4), steel);
       head.rotation.x = -Math.PI / 2;
-      head.position.z = -0.69;
+      head.position.z = -1;
       nock.add(head);
       for (const s of [-1, 1]) {
-        const fin = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.05, 0.14), redMat);
-        fin.position.set(0, s * 0.026, 0.24);
+        const fin = new THREE.Mesh(new THREE.BoxGeometry(0.009, 0.053, 0.14), LP(red));
+        fin.position.set(0, s * 0.026, -0.085);
         nock.add(fin);
       }
       nock.position.set(0, 0.0, tipZ);
@@ -375,93 +343,58 @@ export function createWeapon(id: WeaponId, opts: { leftHand?: boolean } = {}): W
       d.add(nock);
       modelNock = nock;
 
-      length = 1.0;
+      length = H;
       break;
     }
 
     /* ---------------- 7. 飞爪 ---------------- */
     case "claw": {
-      addMesh(new THREE.OctahedronGeometry(0.14, 0), darkSteel, [0, 0.2, 0]);
-      for (let i = 0; i < 4; i++) {
-        const a = (i / 4) * TAU + Math.PI / 4;
-        const hook = addMesh(new THREE.ConeGeometry(0.05, 0.3, 3), steel,
-          [Math.cos(a) * 0.16, 0.16, Math.sin(a) * 0.16],
-          [Math.PI + Math.cos(a) * 0.7, a, Math.sin(a) * 0.7]);
-        hook.scale.setScalar(1.1);
-      }
-      addMesh(new THREE.TorusGeometry(0.07, 0.018, 3, 8), goldMat, [0, 0.05, 0], [Math.PI / 2, 0, 0]);
-      addMesh(new THREE.CylinderGeometry(0.028, 0.032, 0.3, 5), wood, [0, -0.1, 0]);
-      length = 0.42;
+      band(-0.03, 0.052, 0.3, ink);
+      detail.add(new THREE.TorusGeometry(0.13, 0.032, 4, 8), gold, [0, 0.08, 0], [Math.PI / 2, 0, 0]);
+      addMesh(createClawHeadGeometry(), steel, [0, 0.31, 0]);
+      steel.vertexColors = true;
+      length = 0.56;
       break;
     }
 
-    /* ---------------- 8. 飞镖 ---------------- */
     case "shuriken": {
-      const shape = new THREE.Shape();
-      const spikes = 4;
-      const outer = 0.17, inner = 0.055;
-      for (let i = 0; i < spikes * 2; i++) {
-        const a = (i / (spikes * 2)) * TAU - Math.PI / 2;
-        const r = i % 2 === 0 ? outer : inner;
-        const x = Math.cos(a) * r, y = Math.sin(a) * r;
-        i === 0 ? shape.moveTo(x, y) : shape.lineTo(x, y);
-      }
-      shape.closePath();
-      const hole = new THREE.Path();
-      hole.absarc(0, 0, 0.022, 0, TAU, true);
-      shape.holes.push(hole);
-      const g = new THREE.ExtrudeGeometry(shape, { depth: 0.022, bevelEnabled: true, bevelSize: 0.011, bevelThickness: 0.008, bevelSegments: 1 });
-      g.center();
-      const m = addMesh(g, steel, [0, 0, 0], [Math.PI / 2, 0, 0]);
-      m.rotation.z = Math.PI / 4;
-      length = 0.2;
+      addMesh(createShurikenGeometry(), steel, [0, 0.06, 0]);
+      steel.vertexColors = true;
+      band(0.01, 0.09, 0.065, ink);
+      length = 0.28;
       break;
     }
 
-    /* ---------------- 9. 指虎 ---------------- */
     case "knuckles": {
-      const ring = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.13, 0.13, 0.11, 8, 1, true, 0, Math.PI),
-        darkSteel
-      );
-      ring.rotation.set(Math.PI / 2, 0, Math.PI);
-      ring.position.y = 0.06;
-      d.add(ring);
-      for (let i = 0; i < 4; i++) {
-        addMesh(new THREE.ConeGeometry(0.026, 0.1, 4), goldMat,
-          [-0.075 + i * 0.05, 0.13, -0.02], [0, 0, 0]);
+      band(-0.022, 0.165, 0.25, ink);
+      for (const h of [-0.135, 0.084]) band(h, 0.174, 0.039);
+      for (const side of [-1, 1]) {
+        jewel(0, -0.024, side * 0.154, 0.074, 0xff8326);
+        detail.add(new THREE.ConeGeometry(0.092, 0.28, 4), gold, [side * 0.115, 0.19, 0], [0, 0, side * 0.2]);
       }
-      addMesh(new THREE.BoxGeometry(0.15, 0.07, 0.1), LP(0x3a2f28), [0, 0.02, 0.02]);
-      length = 0.2;
+      addMesh(new THREE.OctahedronGeometry(0.16), steel, [0, 0.146, 0]);
+      length = 0.33;
       break;
     }
 
-    /* ---------------- 10. 匕首 ---------------- */
     case "dagger": {
-      const g = new THREE.BoxGeometry(0.075, 0.65, 0.028, 1, 10, 1);
-      const p = g.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < p.count; i++) {
-        const t = (p.getY(i) + 0.325) / 0.65;
-        let x = p.getX(i);
-        if (t > 0.7) x *= 1 - ((t - 0.7) / 0.3) * 0.92;
-        // 锯齿状凹槽
-        if (Math.abs(x) < 0.01 && Math.floor(t * 6) % 2 === 1) x = 0.012;
-        p.setX(i, x);
+      edge({length: 0.74, halfWidth: 0.104, thickness: 0.052, ridge: 0,
+        curve: t => Math.sin(t * TAU) * 0.058, tipStart: 0.58}, 0.105, 0x493085, 0xbdfcff);
+      band(-0.025, 0.047, 0.25, ink);
+      for (const s of [-1, 1]) {
+        detail.add(new THREE.ConeGeometry(0.074, 0.225, 4), 0xcca0ff, [s * 0.095, 0.1, 0], [0, 0, -s * 1.14]);
       }
-      g.computeVertexNormals();
-      addMesh(g, steel, [0, 0.42, 0]);
-      addMesh(new THREE.BoxGeometry(0.16, 0.035, 0.05), goldMat, [0, 0.1, 0]);
-      addMesh(new THREE.CylinderGeometry(0.028, 0.032, 0.2, 5), LP(0x241f1c), [0, -0.01, 0]);
-      length = 0.78;
+      jewel(0, -0.162, 0, 0.071, jade);
       break;
     }
   }
+  addMesh(detail.build(), LPVertex({ roughness: 0.42, metalness: 0.22 }), [0, 0, 0]);
 
   // 握把位置修正（长杆兵器握在中段）
   const gripShift: Partial<Record<WeaponId, number>> = { spear: -0.95, odachi: -0.12, greatsword: -0.06 };
   d.position.y = (gripShift[id] ?? 0);
 
-  tip.position.set(0, length, 0);
+  tip.position.set(tipX, length, modelStringPos?.getZ(0) ?? 0);
   d.add(tip);
 
   if (opts.leftHand) {
@@ -738,8 +671,30 @@ export type MinionKind =
   | "bandit" | "wolf" | "archer" | "elite" | "brigand" | "crossbow" | "judge"
   | "monk" | "taoist" | "bronze";
 
-export function createMinionGeometry(kind: MinionKind): THREE.BufferGeometry {
-  const b = new GeoBuilder();
+// 小怪每种只建一副骨架，逐个写入实例矩阵；首领直接渲染同样的关节层级。
+function enemyRig(waist: number, shoulder: number, width: number, reach: number, depth: number) {
+  const root = new THREE.Group();
+  const joint = (parent: THREE.Group, x = 0, y = 0, z = 0) => {
+    const node = new THREE.Group();
+    node.position.set(x, y, z);
+    node.rotation.order = "YXZ";
+    parent.add(node);
+    return node;
+  };
+  const body = joint(root, 0, waist);
+  const armR = joint(body, width, shoulder - waist, depth);
+  const armL = joint(body, -width, shoulder - waist, depth);
+  return { root, waist, body, armR, armL, skirt: joint(root), legR: joint(root), legL: joint(root),
+    handR: joint(armR, 0, -reach), handL: joint(armL, 0, -reach) };
+}
+
+export type EnemyRig = ReturnType<typeof enemyRig>;
+
+export function createMinionRig(kind: MinionKind): EnemyRig {
+  const b = new GeoBuilder(), lower = new GeoBuilder();
+  const heavy = kind === "judge" || kind === "elite" || kind === "bronze";
+  const rig = enemyRig(0.86, 1.32, heavy ? 0.34 : 0.26, 0.5, 0.03);
+  const mat = LPVertex({ roughness: 0.9 });
 
   if (kind === "wolf") {
     const fur = 0x6a6255;
@@ -753,7 +708,8 @@ export function createMinionGeometry(kind: MinionKind): THREE.BufferGeometry {
       b.add(new THREE.BoxGeometry(0.05, 0.05, 0.03), 0xff5b3c, [s * 0.09, 0.78, 0.83]);
     }
     b.add(new THREE.ConeGeometry(0.1, 0.6, 3), fur, [0, 0.78, -0.62], [-0.9, 0, 0]);
-    return b.build();
+    rig.root.add(new THREE.Mesh(b.build(), mat));
+    return rig;
   }
 
   const robeColor =
@@ -772,10 +728,43 @@ export function createMinionGeometry(kind: MinionKind): THREE.BufferGeometry {
     kind === "monk" ? 0xc9a04e :
     kind === "taoist" ? 0x7a4a8a :
     kind === "bronze" ? 0xc8a050 : 0xa8443e;
-  // 身体（长袍）
-  b.add(new THREE.ConeGeometry(0.34, 1.0, 6, 1, true), robeColor, [0, 0.5, 0]);
-  b.add(new THREE.CylinderGeometry(0.19, 0.24, 0.5, 6), robeColor, [0, 1.12, 0]);
-  b.add(new THREE.CylinderGeometry(0.245, 0.245, 0.1, 6), trim, [0, 0.9, 0]);
+  const gold = kind === "bronze" ? 0xffd478 : 0xe0b574;
+  const dark = kind === "bronze" ? 0x603c1d : 0x202232;
+  const belt = kind === "taoist" ? 0xbd95ff : trim;
+  // 锥裙改为分层下摆，腰部与肩部有独立轮廓。
+  lower.add(new THREE.CylinderGeometry(0.21, 0.346, 0.57, 8), robeColor, [0, 0.58, 0]);
+  lower.add(new THREE.CylinderGeometry(0.334, 0.35, 0.042, 8), belt, [0, 0.313, 0]);
+  b.add(new THREE.CylinderGeometry(heavy ? 0.348 : 0.264, 0.208, 0.48, 8), robeColor, [0, 1.12, 0]);
+  b.add(new THREE.CylinderGeometry(0.25, 0.25, 0.125, 8), dark, [0, 0.895, 0]);
+  b.add(new THREE.OctahedronGeometry(0.081), gold, [0, 0.89, 0.246]);
+  for (const side of [-1, 1]) {
+    b.add(new THREE.BoxGeometry(0.071, 0.43, 0.043), heavy ? gold : 0xe3cfaf,
+      [side * 0.084, 1.15, 0.211], [0.09, 0, -side * 0.46]);
+    lower.add(new THREE.BoxGeometry(0.109, 0.46, 0.031), belt,
+      [side * 0.091, 0.632, 0.287], [-0.23, 0, side * 0.21]);
+    if (heavy) {
+      for (let j = 0; j < 2; j++) {
+        b.add(new THREE.CylinderGeometry(0.093 + j * 0.044, 0.195, 0.126, 6), j ? trim : dark,
+          [side * (0.32 + j * 0.025), 1.38 - j * 0.108, 0], [0, 0, -side * 0.24]);
+      }
+    }
+  }
+  if (kind === "archer" || kind === "crossbow") {
+    b.add(new THREE.CylinderGeometry(0.126, 0.083, 0.66, 6), dark, [-0.195, 1.24, -0.174], [0, 0, 0.4]);
+    for (let i = 0; i < 3; i++) b.add(new THREE.ConeGeometry(0.04, 0.29, 4), i === 1 ? trim : 0xe8e9c6,
+      [-0.28 - i * 0.066, 1.625, -0.174], [0, 0, Math.PI + 0.18 * i]);
+  } else if (kind === "monk") {
+    for (let i = -4; i <= 4; i++) b.add(new THREE.IcosahedronGeometry(0.051), 0x592f21, [i * 0.057, 1.13 + i * i * 0.013, 0.255 - 0.007 * i * i]);
+  } else if (kind === "taoist") {
+    for (const s of [-1, 1]) {
+      b.add(new THREE.BoxGeometry(0.102, 0.5, 0.028), 0xffcc66, [s * 0.275, 1.207, 0.092], [-0.26, 0, s * 0.19]);
+      b.add(new THREE.OctahedronGeometry(0.048), 0xae274a, [s * 0.284, 1.145, 0.136]);
+    }
+  } else if (kind !== "bronze") {
+    b.add(new THREE.CylinderGeometry(0.186, 0.25, 0.14, 8), trim, [0, 1.37, 0]);
+    for (const side of [-1, 1]) b.add(new THREE.ConeGeometry(0.095, 0.64, 4), trim,
+      [side * 0.15, 1.218, -0.334], [-2.05, 0, side * 0.44]);
+  }
   // 头
   b.add(new THREE.IcosahedronGeometry(0.155, 0), 0xb98b68, [0, 1.46, 0]);
   // 头巾 / 斗笠
@@ -818,133 +807,159 @@ export function createMinionGeometry(kind: MinionKind): THREE.BufferGeometry {
     b.add(new THREE.CylinderGeometry(0.165, 0.15, 0.14, 6), 0x2a2622, [0, 1.58, 0]);
     b.add(new THREE.BoxGeometry(0.05, 0.3, 0.05), trim, [0.1, 1.36, -0.12], [0, 0, 0.5]);
   }
-  // 手臂
   for (const s of [-1, 1]) {
-    b.add(new THREE.CylinderGeometry(0.055, 0.05, 0.52, 5), robeColor, [s * 0.27, 1.18, 0], [0, 0, s * 0.16]);
+    if (!["judge","bronze","taoist"].includes(kind)) {
+      b.add(new THREE.BoxGeometry(0.084, 0.026, 0.032), dark, [s * 0.063, 1.49, 0.139], [0, 0, s * 0.18]);
+    }
+    const arm = new GeoBuilder(), leg = new GeoBuilder();
+    arm.add(new THREE.CylinderGeometry(0.1, 0.115, 0.46, 6), robeColor, [0, -0.21, 0]);
+    arm.add(new THREE.CylinderGeometry(0.12, 0.115, 0.063, 6), heavy ? gold : belt, [0, -0.406, 0]);
+    arm.add(new THREE.IcosahedronGeometry(kind === "bronze" ? 0.17 : 0.098),
+      kind === "bronze" ? gold : heavy ? dark : 0xbe8759, [0, -0.5, 0]);
+    leg.add(new THREE.BoxGeometry(0.135, 0.43, 0.142), dark, [s * 0.138, 0.277, 0]);
+    leg.add(new THREE.BoxGeometry(0.158, 0.126, 0.247), dark, [s * 0.14, 0.064, 0.044]);
+    (s > 0 ? rig.armR : rig.armL).add(new THREE.Mesh(arm.build(), mat));
+    (s > 0 ? rig.legR : rig.legL).add(new THREE.Mesh(leg.build(), mat));
   }
-  // 腿
-  for (const s of [-1, 1]) {
-    b.add(new THREE.BoxGeometry(0.11, 0.4, 0.12), 0x26221f, [s * 0.12, 0.2, 0]);
-  }
-  // 兵器
+  // 以手心为原点，独立转腕，举手时道具不随袖子翻到背面。
+  const prop = new GeoBuilder();
   if (kind === "brigand") {
-    // 双持弯刀
-    for (const s2 of [-1, 1]) {
-      b.add(new THREE.BoxGeometry(0.075, 0.72, 0.022), 0xb9c0c8,
-        [s2 * 0.42, 1.28, 0.1], [0.18, 0, s2 * 0.3]);
-      b.add(new THREE.CylinderGeometry(0.032, 0.028, 0.2, 4), 0x4a3a2c, [s2 * 0.36, 0.94, 0.02], [0.18, 0, s2 * 0.3]);
-    }
-  } else if (kind === "crossbow") {
-    // 弩：横臂 + 弩身 + 机括
-    b.add(new THREE.BoxGeometry(0.62, 0.05, 0.07), 0x5a4832, [0.0, 1.2, 0.28]);
-    b.add(new THREE.BoxGeometry(0.09, 0.36, 0.09), 0x3f3428, [0.0, 1.02, 0.2], [0.3, 0, 0]);
-    b.add(new THREE.BoxGeometry(0.5, 0.024, 0.02), 0xd8cdb4, [0.0, 1.24, 0.24]);
-    b.add(new THREE.ConeGeometry(0.035, 0.18, 4), 0xb9c0c8, [0.0, 0.98, 0.42], [Math.PI / 2, 0, 0]);
-  } else if (kind === "judge") {
-    // 长戟 + 肩甲
-    b.add(new THREE.CylinderGeometry(0.05, 0.055, 2.1, 5), 0x4a3a2c, [0.4, 1.5, 0.05], [0, 0, -0.12]);
-    b.add(new THREE.BoxGeometry(0.1, 0.62, 0.035), 0xc6ccd2, [0.52, 2.42, 0.05], [0, 0, -0.12]);
-    b.add(new THREE.ConeGeometry(0.07, 0.26, 4), 0xd8dde3, [0.6, 2.8, 0.05], [0, 0, -0.12]);
-    for (const s2 of [-1, 1]) {
-      b.add(new THREE.ConeGeometry(0.2, 0.2, 4), 0x5a545c, [s2 * 0.3, 1.42, 0], [0, 0, s2 * Math.PI / 2]);
-    }
-  } else if (kind === "archer") {
-    b.add(new THREE.TorusGeometry(0.3, 0.022, 3, 8, Math.PI * 1.1), 0x6b4a2e, [0.36, 1.02, 0], [0, 0.5, 0]);
-  } else if (kind === "monk") {
-    // 齐眉长棍（横持）
-    b.add(new THREE.CylinderGeometry(0.045, 0.045, 2.0, 6), 0x5a4228, [0, 1.16, 0.22], [0, 0, Math.PI / 2]);
-    b.add(new THREE.TorusGeometry(0.055, 0.014, 4, 8), 0xc9a04e, [0.62, 1.16, 0.22], [0, Math.PI / 2, 0]);
-    b.add(new THREE.TorusGeometry(0.055, 0.014, 4, 8), 0xc9a04e, [-0.62, 1.16, 0.22], [0, Math.PI / 2, 0]);
-  } else if (kind === "taoist") {
-    // 符箓（悬于身前）
-    b.add(new THREE.BoxGeometry(0.16, 0.26, 0.012), 0xe8dcc0, [0.3, 1.24, 0.38], [0.1, 0.2, 0]);
-    b.add(new THREE.BoxGeometry(0.05, 0.2, 0.014), 0x8a3a3a, [0.3, 1.24, 0.386], [0.1, 0.2, 0]);
-    b.add(new THREE.CylinderGeometry(0.03, 0.03, 0.7, 4), 0x4a3a2c, [-0.3, 1.2, 0.1], [0, 0, 0.12]);
+    prop.add(new THREE.BoxGeometry(0.087, 0.75, 0.036), 0xb9c0c8, [0, 0.44, 0]);
+    prop.add(new THREE.CylinderGeometry(0.034, 0.031, 0.3, 5), 0x4a3a2c);
+    prop.add(new THREE.BoxGeometry(0.24, 0.05, 0.064), gold, [0, 0.12, 0]);
+    const pair = prop.build().rotateX(Math.PI / 2);
+    rig.handL.add(new THREE.Mesh(pair, mat));
+    rig.handR.add(new THREE.Mesh(pair, mat));
   } else if (kind === "bronze") {
-    // 铜拳 + 肩甲
-    for (const s2 of [-1, 1]) {
-      b.add(new THREE.BoxGeometry(0.18, 0.2, 0.2), 0xb08a3a, [s2 * 0.3, 0.98, 0.08]);
-      b.add(new THREE.ConeGeometry(0.2, 0.22, 4), 0x8a6a2e, [s2 * 0.32, 1.4, 0], [0, 0, s2 * Math.PI / 2]);
-    }
     b.add(new THREE.BoxGeometry(0.42, 0.34, 0.3), 0x9a7a30, [0, 1.1, 0]);
-  } else if (kind === "elite") {
-    b.add(new THREE.CylinderGeometry(0.045, 0.05, 1.3, 5), 0x6d5a3f, [-0.34, 1.3, 0.1], [0, 0, 0.35]);
-    b.add(new THREE.BoxGeometry(0.1, 0.7, 0.03), 0xbfc6cc, [-0.56, 1.85, 0.1], [0, 0, 0.35]);
-    for (const s of [-1, 1]) b.add(new THREE.ConeGeometry(0.09, 0.18, 4), 0x5a5048, [s * 0.28, 1.38, 0]);
+    for (const s of [-1, 1]) b.add(new THREE.ConeGeometry(0.2, 0.22, 4), 0x8a6a2e, [s * 0.32, 1.4, 0], [0, 0, s * Math.PI / 2]);
   } else {
-    b.add(new THREE.CylinderGeometry(0.035, 0.04, 1.0, 4), 0x6b4a2e, [0.36, 1.1, 0.05], [0.3, 0, 0.2]);
-    b.add(new THREE.BoxGeometry(0.07, 0.5, 0.02), 0xa8b0b8, [0.44, 1.6, 0.28], [0.3, 0, 0.2]);
+    if (kind === "archer") {
+      prop.add(new THREE.TorusGeometry(0.42, 0.028, 4, 12, Math.PI), 0x9e6738, [0, -0.36, 0], [0, Math.PI / 2, 0]);
+      prop.add(new THREE.BoxGeometry(0.012, 0.012, 0.84), 0xf5deb5, [0, -0.36, 0]);
+    } else if (kind === "crossbow") {
+      prop.add(new THREE.BoxGeometry(0.72, 0.072, 0.07), 0x935f38, [0, 0.23, 0]);
+      prop.add(new THREE.BoxGeometry(0.1, 0.63, 0.1), 0x3f3428, [0, 0.08, 0]);
+      prop.add(new THREE.BoxGeometry(0.65, 0.022, 0.023), 0xd8cdb4, [0, 0.18, 0]);
+      prop.add(new THREE.ConeGeometry(0.044, 0.19, 4), 0xb9c0c8, [0, 0.42, 0]);
+    } else if (kind === "taoist") {
+      prop.add(new THREE.BoxGeometry(0.175, 0.021, 0.32), 0xffdf8b, [0, 0.1, 0]);
+      prop.add(new THREE.BoxGeometry(0.05, 0.026, 0.24), 0x982737, [0, 0.1, 0]);
+      rig.handL.add(new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.7, 4), LP(0x4a3a2c)));
+    } else if (kind === "monk") {
+      prop.add(new THREE.CylinderGeometry(0.045, 0.045, 2, 6), 0x5a4228, [0, 0.48, 0]);
+      for (const y of [-0.42, 1.38]) prop.add(new THREE.CylinderGeometry(0.052, 0.052, 0.1, 6), gold, [0, y, 0]);
+    } else {
+      const long = kind === "judge", length = long ? 1.95 : heavy ? 1.38 : 1.06;
+      prop.add(new THREE.CylinderGeometry(0.047, 0.042, length, 5), 0x65432e, [0, length * 0.23, 0]);
+      prop.add(bladeGeometry({ length: length * 0.57, halfWidth: heavy ? 0.106 : 0.075, thickness: 0.04 }),
+        0xc6ccd2, [0, length * 0.46, 0]);
+      prop.add(new THREE.BoxGeometry(0.25, 0.054, 0.09), gold, [0, length * 0.46, 0]);
+      if (heavy) for (const s of [-1, 1]) b.add(new THREE.ConeGeometry(0.14, 0.23, 4), 0x5a545c, [s * 0.32, 1.42, 0]);
+    }
+    rig.handR.add(new THREE.Mesh(prop.build().rotateX(Math.PI / 2), mat));
   }
-  return b.build();
+  rig.body.add(new THREE.Mesh(b.build().translate(0, -rig.waist, 0), mat));
+  rig.skirt.add(new THREE.Mesh(lower.build(), mat));
+  return rig;
 }
 
-export interface BossRig {
-  root: THREE.Group;
-  armR: THREE.Group;
-  body: THREE.Group;
-  glow: THREE.Mesh;
+export interface BossRig extends EnemyRig {
+  glow: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
+  crest: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+  eyes: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
 }
 
-export function createBoss(): BossRig {
-  const root = new THREE.Group();
-  const body = new THREE.Group();
-  root.add(body);
-  const skin = LP(0xb07a5c);
-  const cloth = LP(0x2e2a33);
-  const red = LP(0x8f2f37);
-  const iron = LP(0x3a3a40, { metalness: 0.4, roughness: 0.5 });
-
-  const skirt = new THREE.Mesh(new THREE.ConeGeometry(0.95, 1.5, 7, 1, true), cloth);
-  skirt.position.y = 0.75; body.add(skirt);
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.72, 1.1, 7), red);
-  torso.position.y = 1.65; body.add(torso);
-  // 护肩
+export function createBoss(variant: "judge" | "zen" = "judge"): BossRig {
+  const rig = enemyRig(1.29, 2.044, 0.81, 1, 0.144);
+  const { root, body, waist } = rig;
+  const zen = variant === "zen";
+  const gold = 0xffc56a, iron = 0x273047, red = 0xc83130, black = 0x1c1427;
+  const robe = zen ? 0x653150 : 0x34243b;
+  const trim = zen ? 0xef8030 : red;
+  const b = new GeoBuilder(), wheel = new GeoBuilder(), face = new GeoBuilder();
+  const steel = LPVertex({ roughness: 0.54, metalness: 0.24 });
+  const lower = new GeoBuilder();
+  lower.add(new THREE.CylinderGeometry(0.49, 0.92, 1.21, 10), robe, [0, 0.78, 0]);
+  lower.add(new THREE.CylinderGeometry(0.906, 0.94, 0.085, 10), gold, [0, 0.193, 0]);
+  b.add(new THREE.CylinderGeometry(0.7, 0.478, 0.94, 8), zen ? 0xb46c3f : iron, [0, 1.78, 0]);
+  b.add(new THREE.CylinderGeometry(0.553, 0.597, 0.22, 10), black, [0, 1.29, 0]);
+  b.add(new THREE.OctahedronGeometry(0.19), gold, [0, 1.27, 0.565]);
   for (const s of [-1, 1]) {
-    const pad = new THREE.Mesh(new THREE.ConeGeometry(0.4, 0.4, 4), iron);
-    pad.position.set(s * 0.72, 2.1, 0);
-    pad.rotation.z = s * Math.PI / 2;
-    pad.rotation.y = Math.PI / 4;
-    body.add(pad);
+    const leg = new GeoBuilder();
+    leg.add(new THREE.BoxGeometry(0.38, 0.24, 0.53), black, [s * 0.41, 0.12, 0.14]);
+    leg.add(new THREE.BoxGeometry(0.31, 0.54, 0.31), black, [s * 0.41, 0.39, 0]);
+    (s > 0 ? rig.legR : rig.legL).add(new THREE.Mesh(leg.build(), steel));
+    lower.add(new THREE.BoxGeometry(0.26, 1.04, 0.088), trim, [s * 0.237, 0.778, 0.694], [-0.34, 0, s * 0.19]);
+    b.add(new THREE.BoxGeometry(0.23, 1.02, 0.115), trim, [s * 0.215, 1.834, 0.54], [0.19, 0, -s * 0.51]);
+    b.add(new THREE.BoxGeometry(0.052, 1, 0.13), gold, [s * 0.304, 1.834, 0.515], [0.19, 0, -s * 0.51]);
+    const arm = new GeoBuilder();
+    arm.add(new THREE.CylinderGeometry(0.21, 0.255, 0.84, 7), robe, [0, -0.48, 0]);
+    arm.add(new THREE.IcosahedronGeometry(0.226), zen ? 0xc88d65 : iron, [0, -1, 0]);
+    for (const h of [-0.86, -0.68]) arm.add(new THREE.CylinderGeometry(0.26, 0.27, 0.073, 7), gold, [0, h, 0]);
+    if (!zen) {
+      for (let i = 0; i < 3; i++) {
+        b.add(new THREE.CylinderGeometry(0.216, 0.414, 0.23, 6), i === 1 ? 0xb04430 : iron,
+          [s * (0.708 + 0.064 * i), 2.22 - i * 0.157, 0], [0, 0, -s * 0.5]);
+      }
+      b.add(new THREE.ConeGeometry(0.157, 0.71, 5), gold, [s * 1.012, 2.395, 0], [0, 0, -s * 0.89]);
+      b.add(new THREE.BoxGeometry(0.7, 2.18, 0.094), red, [s * 0.6, 1.394, -0.81], [0.47, 0, s * 0.345]);
+      if (s > 0) {
+        const prop = new GeoBuilder();
+        prop.add(new THREE.CylinderGeometry(0.066, 0.066, 0.94, 6), black, [0, -1, 0.06], [Math.PI / 2, 0, 0]);
+        prop.add(new THREE.BoxGeometry(0.79, 0.19, 0.116), gold, [0, -1, 0.4]);
+        prop.add(bladeGeometry({length: 2.16, halfWidth: 0.31, thickness: 0.11, curve:t=>t*t*0.4}), 0xa8bad0,
+          [0, -1, 0.43], [Math.PI/2, 0, 0]);
+        prop.add(new THREE.ConeGeometry(0.104, 1.68, 4), red, [0.035, -1.11, 1.29], [Math.PI/2, 0.1, 0]);
+        rig.handR.add(new THREE.Mesh(prop.build().translate(0, 1, 0), steel));
+      }
+    } else {
+      b.add(new THREE.IcosahedronGeometry(0.319), trim, [s * 0.615, 2.114, 0]);
+    }
+    (s > 0 ? rig.armR : rig.armL).add(new THREE.Mesh(arm.build(), steel));
+    face.add(new THREE.BoxGeometry(0.166, 0.043, 0.068), 0xffffff, [s * 0.148, 2.59, 0.342], [0, 0, s * 0.225]);
   }
-  const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.3, 0), skin);
-  head.position.y = 2.48; body.add(head);
-  const helm = new THREE.Mesh(new THREE.ConeGeometry(0.38, 0.46, 6), iron);
-  helm.position.y = 2.72; body.add(helm);
-  for (const s of [-1, 1]) {
-    const horn = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.42, 4), LP(0xd8cbb0));
-    horn.position.set(s * 0.26, 2.86, 0);
-    horn.rotation.z = s * 0.5;
-    body.add(horn);
-    const eye = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.04, 0.04),
-      new THREE.MeshStandardMaterial({ color: 0xff5a3c, emissive: 0xff3a1a, emissiveIntensity: 3, flatShading: true }));
-    eye.position.set(s * 0.1, 2.5, 0.26);
-    body.add(eye);
+  b.add(new THREE.IcosahedronGeometry(0.377, 1), zen ? 0xd49563 : black, [0, 2.57, 0]);
+  if (zen) {
+    // 枯荣：法相背轮、十二瓣莲火和念珠。
+    for (let i = -6; i <= 6; i++) {
+      const a = i * 0.236;
+      b.add(new THREE.IcosahedronGeometry(0.117), i % 3 ? 0x41172b : gold,
+        [Math.sin(a) * 0.625, 2.358 - Math.cos(a) * 0.58, Math.cos(a) * 0.688]);
+    }
+    b.add(new THREE.ConeGeometry(0.223, 0.64, 6), 0xf7e4c6, [0, 2.043, 0.483], [-2.57, 0, 0]);
+    for (const s of [-1, 1]) {
+      b.add(new THREE.ConeGeometry(0.087, 0.376, 4), 0xffeacb, [s * 0.246, 2.69, 0.308], [0, 0, -s * 1.34]);
+      b.add(new THREE.TorusGeometry(0.117, 0.036, 4, 10), gold, [s * 0.38, 2.404, 0.06]);
+    }
+    face.add(new THREE.OctahedronGeometry(0.065), 0xffffff, [0, 2.756, 0.315]);
+    for (const r of [0.875, 1.033]) wheel.add(new THREE.TorusGeometry(r, 0.034, 4, 36), gold);
+    for (let i = 0; i < 12; i++) {
+      const a = i * TAU / 12;
+      wheel.add(new THREE.OctahedronGeometry(0.19), i % 2 ? gold : 0xff8735, [1.218 * Math.sin(a), 1.218 * Math.cos(a), 0],
+        [0, 0, -a], [0.86, i % 2 ? 1.62 : 2.21, 0.37]);
+    }
+  } else {
+    // 黑风：鬼面、金角和高挑的两束赤缨。
+    b.add(new THREE.CylinderGeometry(0.26, 0.48, 0.4, 8), iron, [0, 2.89, -0.026]);
+    b.add(new THREE.CylinderGeometry(0.49, 0.49, 0.072, 8), gold, [0, 2.72, 0]);
+    b.add(new THREE.OctahedronGeometry(0.159), red, [0, 2.811, 0.41]);
+    for (const s of [-1, 1]) {
+      wheel.add(bladeGeometry({length: 0.89, halfWidth: 0.15, thickness: 0.103, curve:t=>s*(0.66*t-0.4*t*t), tipStart:0.12}),
+        gold, [s * 0.29, 0, 0], [0, 0, -s * 0.31]);
+      wheel.add(new THREE.ConeGeometry(0.135, 1.11, 5), red, [s * 0.17, 0.532, -0.51], [-0.84, 0, -s * 0.25]);
+      b.add(new THREE.OctahedronGeometry(0.145), 0x778999, [s * 0.183, 2.405, 0.257]);
+      b.add(new THREE.ConeGeometry(0.06, 0.225, 4), gold, [s * 0.128, 2.33, 0.355], [Math.PI, 0, 0]);
+    }
   }
-  const cape = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 1.45, 3, 4), LP(0x40171c, { side: THREE.DoubleSide }));
-  cape.position.set(0, 1.75, -0.62);
-  cape.rotation.x = 0.42;
-  body.add(cape);
-
-  const armR = new THREE.Group();
-  armR.position.set(0.72, 2.05, 0);
-  body.add(armR);
-  const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.13, 1.0, 5), skin);
-  upper.position.y = -0.5; armR.add(upper);
-  const fist = new THREE.Mesh(new THREE.IcosahedronGeometry(0.16, 0), skin);
-  fist.position.y = -1.02; armR.add(fist);
-  // 巨型斩马刀
-  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 1.1, 5), LP(0x3d2a1e));
-  handle.position.set(0, -1.1, 0.2); handle.rotation.x = 0.7; armR.add(handle);
-  const bladeG = new THREE.BoxGeometry(0.36, 1.7, 0.07);
-  const blade = new THREE.Mesh(bladeG, new THREE.MeshStandardMaterial({ color: 0x9aa2aa, flatShading: true, metalness: 0.6, roughness: 0.35 }));
-  blade.position.set(0, -1.9, 0.85); blade.rotation.x = 0.7; armR.add(blade);
-
-  const armL = new THREE.Group();
-  armL.position.set(-0.72, 2.05, 0);
-  body.add(armL);
-  const upperL = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.13, 1.0, 5), skin);
-  upperL.position.y = -0.5; armL.add(upperL);
-
+  const crest = new THREE.Mesh(wheel.build(), LPVertex({metalness: 0.36}));
+  crest.position.set(0, zen ? 2.426 : 2.8, zen ? -0.57 : 0.096);
+  const eyes = new THREE.Mesh(face.build(), new THREE.MeshBasicMaterial({color: zen ? 0xffb335 : 0xff4025}));
+  eyes.material.color.multiplyScalar(4);
+  crest.position.y -= waist;
+  eyes.position.y = -waist;
+  rig.skirt.add(new THREE.Mesh(lower.build(), steel));
+  body.add(new THREE.Mesh(b.build().translate(0, -waist, 0), steel), crest, eyes);
   const glow = new THREE.Mesh(
     new THREE.RingGeometry(1.0, 1.4, 32),
     new THREE.MeshBasicMaterial({ color: 0xff4a2a, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false })
@@ -955,7 +970,8 @@ export function createBoss(): BossRig {
 
   root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
   root.scale.setScalar(1.3);
-  return { root, armR, body, glow };
+  glow.castShadow = false;
+  return { ...rig, glow, crest, eyes };
 }
 
 /* =======================================================================
@@ -971,45 +987,29 @@ export function createArrowGeometry(): THREE.BufferGeometry {
 }
 
 export function createShurikenGeometry(): THREE.BufferGeometry {
-  const shape = new THREE.Shape();
-  for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * TAU - Math.PI / 2;
-    const r = i % 2 === 0 ? 0.17 : 0.06;
-    const x = Math.cos(a) * r, y = Math.sin(a) * r;
-    i === 0 ? shape.moveTo(x, y) : shape.lineTo(x, y);
+  const b = new GeoBuilder();
+  for (let i = 0; i < 6; i++) {
+    const a = i * TAU / 6;
+    b.add(new THREE.ConeGeometry(0.084, 0.24, 4), i % 2 ? 0x8adfff : 0xe1fbff,
+      [Math.sin(a) * 0.154, 0, Math.cos(a) * 0.154], [Math.PI / 2, 0, -a + 0.42], [1, 1, 0.32]);
   }
-  shape.closePath();
-  const g = new THREE.ExtrudeGeometry(shape, { depth: 0.02, bevelEnabled: true, bevelSize: 0.01, bevelThickness: 0.006, bevelSegments: 1 });
-  g.center();
-  g.rotateX(Math.PI / 2);
-  return g;
+  b.add(new THREE.TorusGeometry(0.084, 0.03, 4, 12), 0xffbd60, [0, 0, 0], [Math.PI / 2, 0, 0]);
+  b.add(new THREE.OctahedronGeometry(0.057), 0x27bbff);
+  return b.build();
 }
 
 export function createClawHeadGeometry(): THREE.BufferGeometry {
   const b = new GeoBuilder();
-  b.add(new THREE.OctahedronGeometry(0.16, 0), 0x5a5f66, [0, 0, 0]);
-  for (let i = 0; i < 4; i++) {
-    const a = (i / 4) * TAU + Math.PI / 4;
-    b.add(new THREE.ConeGeometry(0.055, 0.34, 3), 0xc8ced6,
-      [Math.cos(a) * 0.18, -0.02, Math.sin(a) * 0.18],
-      [Math.PI * 0.85, a, Math.sin(a) * 0.6]);
+  b.add(new THREE.OctahedronGeometry(0.216), 0xd32146);
+  b.add(new THREE.TorusGeometry(0.182, 0.032, 4, 10), 0xf5ae57, [0, 0, 0], [Math.PI / 2, 0, 0]);
+  for (let i = 0; i < 5; i++) {
+    const a = i * TAU / 5;
+    const hook = bladeGeometry({length: 0.46, halfWidth: 0.08, thickness: 0.05, segments: 7,
+      curve: t => 0.165 * Math.sin(t * Math.PI) - 0.09 * t, tipStart: 0.48});
+    hook.rotateX(Math.PI).rotateY(a);
+    b.add(hook, 0xd6eaff, [Math.cos(a) * 0.15, 0.12, -Math.sin(a) * 0.15]);
   }
   return b.build();
-}
-
-/** 剑气弯月（RingGeometry 截弧后拉伸） */
-export function createCrescentGeometry(radius = 1.6, thickness = 0.55, arc = Math.PI * 0.9) {
-  const g = new THREE.RingGeometry(radius - thickness, radius, 18, 1, -arc / 2, arc);
-  g.rotateX(-Math.PI / 2);
-  const p = g.attributes.position as THREE.BufferAttribute;
-  const arr = p.array as Float32Array;
-  for (let i = 0; i < arr.length; i += 3) {
-    const x = arr[i], z = arr[i + 2];
-    const r = Math.hypot(x, z);
-    arr[i + 1] = Math.sin((r / radius) * Math.PI) * 0.12;
-  }
-  g.computeVertexNormals();
-  return g;
 }
 
 /** 掉落物光柱（单位高，顶部渐隐，实例化时缩放） */

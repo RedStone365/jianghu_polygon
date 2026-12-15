@@ -2,6 +2,8 @@ import * as THREE from "three";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
+import { FXAAShader } from "three/examples/jsm/shaders/FXAAShader.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 
 import { Environment } from "./world";
@@ -65,14 +67,15 @@ export class Scheduler {
 
 export interface Mover {
   obj: THREE.Object3D;
+  dispose?: () => void;
   update: (dt: number) => boolean;
 }
 
 const CAM_OFFSET = new THREE.Vector3(13.5, 17.5, 13.5);
 /** 黑风寨主出生点（峡谷祭坛前） */
 const BOSS_POINT = new THREE.Vector3(2.2, 0, -20);
-/** 枯荣禅师：大雄宝殿废墟 */
-const TEMPLE_BOSS_POINT = new THREE.Vector3(0, 0, -45);
+/** 大殿本身有碰撞，禅师立于殿前。 */
+const TEMPLE_BOSS_POINT = new THREE.Vector3(0, 0, -32);
 
 export class Game {
   scene = new THREE.Scene();
@@ -114,7 +117,6 @@ export class Game {
   accountEmail: string | null = null;
 
   ultCd = 0;
-  ultStart = -99;
   basicCd = 0;
   /** 连携/势带来的临时伤害倍率（skills.T 读取） */
   dmgMul = 1;
@@ -146,8 +148,7 @@ export class Game {
   private ndc = new THREE.Vector2(0, 0);
   private raycaster = new THREE.Raycaster();
   private groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  private leftDown = false;
-  private lastDown = 0;
+  leftDown = false;
   private camPos = new THREE.Vector3();
   private camLook = new THREE.Vector3();
   private cameraTarget = new THREE.Vector3();
@@ -171,7 +172,7 @@ export class Game {
 
   constructor() {
     const canvas = document.getElementById("game") as HTMLCanvasElement;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+    this.renderer = new THREE.WebGLRenderer({ canvas, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
@@ -191,10 +192,14 @@ export class Game {
     );
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
+    const fxaa = new ShaderPass(FXAAShader);
+    fxaa.setSize = (w, h) => fxaa.uniforms.resolution.value.set(1 / w, 1 / h);
+    this.composer.addPass(fxaa);
 
     this.env = new Environment(this.scene);
     this.scenes = new SceneManager(this.scene);
     this.effects = new Effects(this.scene);
+    this.trail = this.effects.trail(0xdfefff, 0.2);
     this.setupStore();
     this.enemies = new EnemyManager(this);
     this.dbgEl = document.getElementById("debug");
@@ -205,16 +210,15 @@ export class Game {
     this.encounters = new EncounterSystem(this);
     this.ui = new WuxiaUI(this);
     this.panels = new RPCPanels(this);
-    this.trail = this.effects.trail(0xdfefff, 0.26);
 
     // 飞爪模型 + 锁链
-    this.clawHead = new THREE.Mesh(createClawHeadGeometry(), new THREE.MeshStandardMaterial({ color: 0x9aa2aa, flatShading: true, metalness: 0.6, roughness: 0.35 }));
+    this.clawHead = new THREE.Mesh(createClawHeadGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, metalness: 0.32, roughness: 0.36, emissive: 0x5d111f }));
     this.clawHead.visible = false;
     this.scene.add(this.clawHead);
     this.chain = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(0.055, 0.1, 0.022),
-      new THREE.MeshStandardMaterial({ color: 0x4a4a50, flatShading: true, metalness: 0.6, roughness: 0.5 }),
-      22
+      new THREE.TorusGeometry(0.068, 0.021, 4, 8),
+      new THREE.MeshStandardMaterial({ color: 0xe48655, flatShading: true, metalness: 0.36, roughness: 0.42, emissive: 0x87182e }),
+      72
     );
     this.chain.frustumCulled = false;
     this.chain.count = 0;
@@ -312,7 +316,6 @@ export class Game {
         const slot = (Number(k) - 1) as 0 | 1;
         if (gameStore.getState().slots[slot] && slot !== this.player.activeSlot) {
           this.player.equip(slot);
-          this.onWeaponSwapped(this.weaponId);
           this.combo.onSwap(this);
         }
       }
@@ -324,7 +327,6 @@ export class Game {
         } else this.tryBasic();
       }
       if (k === "e") {
-        this.ultStart = this.time;
         castUltimate(this);
       }
       if (k === "k") {
@@ -433,9 +435,7 @@ export class Game {
       if (e.button === 2) e.preventDefault();
       if (!this.started || this.paused) return;
       this.pointerDowns++;
-      this.lastDown = performance.now();
       if (e.button === 2) {
-        this.ultStart = this.time;
         castUltimate(this);
       } else if (e.button === 0) {
         this.leftDown = true;
@@ -448,10 +448,9 @@ export class Game {
       }
     });
 
-    canvas.addEventListener("click", () => {
-      if (!this.started || this.paused) return;
-      if (performance.now() - this.lastDown < 360) return;
-      this.lastDown = performance.now();
+    canvas.addEventListener("click", (e) => {
+      // 鼠标按下和松开已处理攻击；这里只接键盘或程序触发的点击。
+      if (!this.started || this.paused || e.detail > 0) return;
       this.pointerDowns++;
       if (this.weaponId === "bow") {
         this.player.drawing = true;
@@ -523,7 +522,6 @@ export class Game {
       equipItem(0, starters[0]);
       equipItem(1, starters[1]);
       setActiveSlot(0);
-      this.player.activeSlot = 0;
       this.player.pos.copy(this.scenes.villageSpawn);
       this.player.facing = Math.PI;
       this.scenes.setScene("village");
@@ -548,6 +546,27 @@ export class Game {
     this.camera.lookAt(this.player.pos.clone().setY(this.player.pos.y + 1.1));
   }
 
+  private clearCombat() {
+    this.enemies.clear();
+    this.projectiles.clear();
+    this.loot.clear();
+    this.endStealth();
+    this.scheduler.clear();
+    for (const mover of this.movers) mover.dispose?.();
+    this.movers.length = 0;
+    this.effects.clear();
+    this.trailTimer = this.chainSwing = this.clawGrappleT = 0;
+    this.shake = this.hitstop = 0;
+    this.clawVisible = this.clawHead.visible = false;
+    this.chain.count = 0;
+    if (this.player.weapon) this.player.weapon.group.visible = true;
+    this.player.leap = null;
+    this.player.jumpY = this.player.dashing = this.player.drawT = 0;
+    this.player.drawing = false;
+    this.player.anim = "none";
+    (this.player.rig.aura.material as THREE.Material).opacity = 0;
+  }
+
   /** 场景切换（黑屏过渡，保留全部数据） */
   async travelTo(id: SceneId) {
     if (this.traveling || this.scenes.current === id) return;
@@ -556,13 +575,7 @@ export class Game {
     this.panels.closeAll();
     await this.panels.fadeOut();
 
-    this.enemies.clear();
-    this.projectiles.clear();
-    this.loot.clear();
-    this.effects.clear();
-    this.scheduler.clear();
-    this.movers.length = 0;
-    this.endStealth();
+    this.clearCombat();
 
     this.scenes.setScene(id);
     const rp = rpgStore.getState();
@@ -714,15 +727,9 @@ export class Game {
       return;
     }
     applySave(data);
-    this.enemies.clear();
-    this.projectiles.clear();
-    this.loot.clear();
-    this.effects.clear();
-    this.scheduler.clear();
-    this.movers.length = 0;
+    this.clearCombat();
 
-    this.player.activeSlot = data.active;
-    this.player.refreshStats();
+    this.player.equip(data.active, true);
     this.player.hp = Math.min(data.hp, this.player.maxHp);
     this.player.qi = Math.min(data.qi, this.player.maxQi);
     this.player.pos.set(data.pos.x, 0, data.pos.z);
@@ -739,7 +746,6 @@ export class Game {
     this.rage = rp.rage;
     this.combo.reset(this);
     this.refreshResonance();
-    this.player.equip(data.active, true, true);
     this.snapCamera();
     this.panels.syncHud();
     this.clock.getDelta();
@@ -788,12 +794,9 @@ export class Game {
     equipItem(0, starters[0]);
     equipItem(1, starters[1]);
     setActiveSlot(0);
-    this.player.activeSlot = 0;
     this.player.dead = false;
     this.player.rig.root.rotation.z = 0;
-    this.enemies.clear();
-    this.loot.clear();
-    this.effects.clear();
+    this.clearCombat();
     this.encounters.clear();
     clearMirror(this.accountEmail);
     this.panels.closeAll();
@@ -885,9 +888,7 @@ export class Game {
   /** 双场景版本不启用 Boss */
   onBossHp(_ratio: number | null) {}
 
-  onWeaponSwapped(id: WeaponId) {
-    const def = WEAPONS[id];
-    this.trail.color.set(def.accent);
+  onWeaponSwapped() {
     this.refreshResonance();
     this.ui.renderWeaponSlots();
   }
@@ -1037,11 +1038,10 @@ export class Game {
       this.toast("黑风寨主 · 现身");
       return;
     }
-    if (this.scenes.current === "temple" && Math.hypot(p.x - TEMPLE_BOSS_POINT.x, p.z - TEMPLE_BOSS_POINT.z) < 15) {
+    if (this.scenes.current === "temple" && Math.hypot(p.x - TEMPLE_BOSS_POINT.x, p.z - TEMPLE_BOSS_POINT.z) < 6) {
       e.spawnBoss(TEMPLE_BOSS_POINT.clone(), 1.2, "zen");
       this.toast("枯荣禅师 · 现身");
       this.ui.banner("枯 荣 禅 师", 2.2);
-      this.audio.roar();
     }
   }
   hurtPlayer(amount: number, from?: THREE.Vector3) {
@@ -1167,6 +1167,8 @@ export class Game {
 
     const move = this.moveVector();
     const moving = move.lengthSq() > 0.01;
+    // 长按续招与单击一样，姿势和命中计时从同一帧开始。
+    if (this.leftDown && this.weaponId !== "bow") this.tryBasic();
     this.player.update(dt, move, this.aimAngle, moving);
     this.player.rig.root.updateMatrixWorld(true);
 
@@ -1179,8 +1181,6 @@ export class Game {
         this.effects.spark(tip, 1, 0xfff0cc, 2, 0.6);
       }
     }
-
-    if (this.leftDown && this.weaponId !== "bow") this.tryBasic();
 
     this.scheduler.update(dt);
     this.stunHalos.begin();
@@ -1197,16 +1197,23 @@ export class Game {
     this.ui.setEncounterMarker(this.encounters.markerText(), this.encounters.markerDistance());
     this.updateTargetBar();
     this.loot.update(dt);
-    this.movers = this.movers.filter((m) => m.update(dt));
+    // update 可能追加下一段位移，留到下一帧再推进。
+    for (let i = this.movers.length - 1; i >= 0; i--) {
+      const m = this.movers[i];
+      if (m.update(dt)) continue;
+      m.dispose?.();
+      this.movers.splice(i, 1);
+    }
 
     this.updateClaw(dt);
     this.updateInteract();
 
-    if (this.trailTimer > 0) {
+    if (this.trailTimer > 0 || this.player.cutting) {
       const w = this.player.weapon;
       if (w) {
         const tipPos = new THREE.Vector3();
-        w.tip.getWorldPosition(tipPos);
+        if (this.weaponId === "claw" && this.clawVisible) tipPos.copy(this.clawPos);
+        else w.tip.getWorldPosition(tipPos);
         this.trail.push(tipPos);
       }
     }
@@ -1256,6 +1263,7 @@ export class Game {
     for (const e of this.enemies.alive()) {
       if (!e.elite && !e.boss) continue;
       const d = Math.hypot(e.pos.x - this.player.pos.x, e.pos.z - this.player.pos.z);
+      if (e.boss && d < 17) { best = e; break; }
       if (d < bd) { bd = d; best = e; }
     }
     if (!best) {
@@ -1263,7 +1271,9 @@ export class Game {
       return;
     }
     const name =
+      best.boss && best.bossVariant === "zen" ? (best.phase === 2 ? "枯荣禅师 · 枯荣之怒" : "枯荣禅师 · 幽冥古刹") :
       best.boss ? "黑风寨主 · 峡谷之主" :
+      best.kind === "bronze" ? "铜人 · 古刹护法" :
       best.kind === "judge" ? "铁面判官 · 峡谷头目" :
       best.kind === "crossbow" ? "峡谷弩手 · 精锐" : "叛逃刀客 · 精英";
     this.ui.updateTarget(
@@ -1307,14 +1317,15 @@ export class Game {
       this.clawHead.visible = true;
       this.clawHead.position.copy(clawTarget);
       this.clawHead.rotation.y += dt * 9;
-      const n = 22;
+      const n = Math.min(this.chain.instanceMatrix.count, Math.max(2, Math.ceil(hand.distanceTo(clawTarget) / 0.135)));
       const d = this.chainDummy;
+      const angle = Math.atan2(hand.z - clawTarget.z, clawTarget.x - hand.x);
       for (let i = 0; i < n; i++) {
         const t = i / (n - 1);
         d.position.copy(hand).lerp(clawTarget, t);
         d.position.y += Math.sin(t * Math.PI) * 0.12;
-        d.rotation.set(0, this.time * 2 + i * 0.4, i % 2 ? Math.PI / 2 : 0);
-        d.scale.setScalar(1 + Math.sin(t * Math.PI) * 0.25);
+        d.rotation.set(i % 2 ? Math.PI / 2 : 0, angle, 0, "YXZ");
+        d.scale.set(1.34, 0.86, 1);
         d.updateMatrix();
         this.chain.setMatrixAt(i, d.matrix);
       }

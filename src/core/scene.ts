@@ -1,16 +1,15 @@
 import * as THREE from "three";
 
-import { LP, LPVertex, createBambooGeometry, createMapleGeometry, createGate } from "./meshFactory";
+import { GeoBuilder, LP, LPVertex, createBambooGeometry, createMapleGeometry, createGate } from "./meshFactory";
 import {
-  buildGround, createBushGeometry, createCliffGeometry, createCoverLayer, createDeadTreeGeometry,
+  altarHeight, buildGround, chineseRoof, createLotusInlay, createBushGeometry, createCliffGeometry, createCoverLayer, createDeadTreeGeometry,
   createDetailedRock, createDetailedPavilion, createFernGeometry, createFlowerGeometry, createForge,
   createGrassTuftGeometry, createHouse, createNpc, createPortal, createRuinAltar, createSandGeometry,
-  createStonePavement, createTallGrassGeometry, createWoodPlaqueTexture, groundMask,
+  createStonePavement, createTallGrassGeometry, createWoodPlaqueTexture, gableRoof, groundMask,
   type AltarRefs, type ForgeRefs, type LanternRef, type PortalRef,
 } from "./ProceduralProps";
 import { CollisionWorld } from "./collision";
 import { applyWind } from "./world";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { rand, randInt, setFlatGround, TAU, terrainHeight } from "./mathx";
 import { buildCapitalCity, CAPITAL_DUMMY_POINTS, CAPITAL_PLATFORMS, makeCapitalDummyVisual, type CapitalOut } from "./CapitalCityBuilder";
 export { CAPITAL_DUMMY_POINTS };
@@ -42,17 +41,6 @@ function makeNameTag(text: string, color = "#ffe08a"): THREE.Sprite {
   sp.scale.set(2.4, 0.68, 1);
   return sp;
 }
-
-/** 带矩阵的几何片段（合并屋顶用） */
-function partGeo(geo: THREE.BufferGeometry, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0) {
-  const g2 = geo.clone();
-  const m = new THREE.Matrix4();
-  m.makeRotationFromEuler(new THREE.Euler(rx, ry, rz));
-  m.setPosition(x, y, z);
-  g2.applyMatrix4(m);
-  return g2;
-}
-
 
 /* ---------------- 几何小工具（古刹 / 主城布景用） ---------------- */
 function put(g: THREE.Group, geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, ry = 0) {
@@ -159,9 +147,23 @@ export class SceneManager {
   /** 可登高平台（台基 / 擂台 / 车棚），带 1m 缓坡过渡 */
   private platforms: { x: number; z: number; hw: number; hd: number; h: number }[] = [];
 
-  /** 地面高度：地形 + 平台缓坡叠加（主城用） */
+  private readonly villageInlay = createLotusInlay(3.9);
+  private readonly templeInlay = createLotusInlay(6.5);
+
+  /** 地面高度：地形 + 祭坛、石雕与可登高平台 */
   groundAt(x: number, z: number): number {
     let h = terrainHeight(x, z);
+    if (this.current === "capital") {
+      const r = Math.hypot(x, z);
+      if (r < 15.3) h = r < 14.6 ? 0.3 : 0.16;
+    }
+    const disk = this.current === "village" ? this.villageInlay : this.current === "temple" ? this.templeInlay : null;
+    if (disk && Math.hypot(x - disk.position.x, z - disk.position.z) < disk.scale.x) return disk.position.y;
+    if (this.current === "canyon" && this.altar) {
+      const center = this.altar.group.position;
+      const platform = altarHeight(x - center.x, z - center.z);
+      if (platform > 0) h = Math.max(h, center.y + platform);
+    }
     const ramp = 0.9;
     for (const p of this.platforms) {
       const dx = Math.abs(x - p.x), dz = Math.abs(z - p.z);
@@ -237,7 +239,9 @@ export class SceneManager {
 
     // 广场 + 主街的青石板铺装
     root.add(createStonePavement(-10.5, 10.5, -10.5, 10.5, 1.62,
-      (x, z) => Math.hypot(x, z) < 8.8, 0x8f8f88));
+      (x, z) => Math.hypot(x, z) < 8.8, 0x899290));
+    this.villageInlay.position.y = 0.255;
+    root.add(this.villageInlay);
     root.add(createStonePavement(-3.9, 3.9, -33, -8, 1.62,
       (x, z) => Math.abs(x) < 3.3, 0x8c8c85));
     root.add(createStonePavement(-3.9, 3.9, 8, 30, 1.62,
@@ -1051,52 +1055,7 @@ export class SceneManager {
 
   /** 双坡黛瓦屋顶：两片斜板 + 纵向瓦垄 + 正脊 + 垂脊 + 椽子头（原点在屋脊底部） */
   private folkRoof(g: THREE.Group, w: number, d: number, y: number, rise = 1.85) {
-    const eaves = 0.85;
-    const half = d / 2 + eaves;
-    const slope = Math.hypot(half, rise);
-    const ang = Math.atan2(rise, half);
-    const W = w + eaves * 2;
-    const tile = LP(0x4a525c, { roughness: 0.86 });
-    const parts: THREE.BufferGeometry[] = [];
-    for (const s2 of [-1, 1]) {
-      parts.push(partGeo(new THREE.BoxGeometry(W, 0.14, slope), 0, rise / 2 - 0.02, (s2 * half) / 2, s2 * ang, 0, 0));
-      const n = Math.max(6, Math.round(W / 0.34));
-      for (let i = 0; i < n; i++) {
-        const px = -W / 2 + (i + 0.5) * (W / n);
-        parts.push(partGeo(new THREE.BoxGeometry(0.115, 0.07, slope * 0.95), px, rise / 2 + 0.08, (s2 * half) / 2, s2 * ang, 0, 0));
-      }
-      // 檐口瓦当 + 椽子头
-      parts.push(partGeo(new THREE.BoxGeometry(W, 0.1, 0.16), 0, 0.03, s2 * half, 0, 0, 0));
-    }
-    const geo = mergeGeometries(parts, false);
-    parts.forEach((q) => q.dispose());
-    if (geo) {
-      const m = new THREE.Mesh(geo, tile);
-      m.position.set(0, y, 0);
-      m.castShadow = true;
-      m.receiveShadow = true;
-      g.add(m);
-    }
-    // 正脊
-    box(g, W * 1.01, 0.26, 0.32, LP(0x3a424a, { roughness: 0.88 }), 0, y + rise + 0.1, 0);
-    // 垂脊（四条斜边）
-    for (const s2 of [-1, 1]) {
-      for (const ex of [-1, 1]) {
-        const len = Math.hypot(half, rise);
-        const ridge = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, len), LP(0x3a424a, { roughness: 0.88 }));
-        ridge.position.set((ex * W) / 2, y + rise / 2, (s2 * half) / 2);
-        ridge.rotation.x = s2 * ang;
-        ridge.castShadow = true;
-        g.add(ridge);
-      }
-    }
-    // 檐下椽子头（露出深色木椽）
-    for (let i = 0; i < Math.round(w / 0.62); i++) {
-      const px = -w / 2 + i * 0.62;
-      for (const s2 of [-1, 1]) {
-        box(g, 0.13, 0.13, 0.9, LP(0x4a3220, { roughness: 0.94 }), px, y - 0.16, (s2 * (d / 2 + 0.35)));
-      }
-    }
+    gableRoof(g, 0, y, 0, w + 1.7, d + 1.7, rise);
   }
 
   /** 村长民居：青石台基 + 白墙 + 人字山墙 + 双坡黛瓦 + 门窗灯笼 */
@@ -1342,22 +1301,24 @@ export class SceneManager {
     g.add(basket);
   }
 
-  private makeStoneLamp() {    const g = new THREE.Group();
-    const stone = LP(0x8d8a80);
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 0.22, 6), stone);
-    base.position.y = 0.11;
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 1.0, 5), stone);
-    pole.position.y = 0.7;
-    const box = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.4, 0.42), stone);
-    box.position.y = 1.38;
-    const light = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.3, 0.32),
-      new THREE.MeshStandardMaterial({ color: 0xffcf87, emissive: 0xffb84d, emissiveIntensity: 2.2, flatShading: true }));
-    light.position.y = 1.38;
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.28, 4), stone);
-    cap.position.y = 1.7;
-    cap.rotation.y = Math.PI / 4;
-    g.add(base, pole, box, light, cap);
-    g.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } });
+  private makeStoneLamp(cold = false) {
+    const g = new THREE.Group(), stone = new GeoBuilder();
+    const dark = 0x394353, trim = 0xad844e;
+    stone.add(new THREE.CylinderGeometry(0.28, 0.39, 0.23, 6), dark, [0, 0.115, 0]);
+    stone.add(new THREE.CylinderGeometry(0.12, 0.16, 1, 6), 0x767979, [0, 0.72, 0]);
+    stone.add(new THREE.CylinderGeometry(0.36, 0.17, 0.2, 6), dark, [0, 1.18, 0]);
+    stone.add(new THREE.BoxGeometry(0.55, 0.065, 0.55), trim, [0, 1.29, 0]);
+    for (const x of [-0.2, 0.2]) for (const z of [-0.2, 0.2]) {
+      stone.add(new THREE.BoxGeometry(0.07, 0.5, 0.07), dark, [x, 1.54, z]);
+    }
+    stone.add(chineseRoof(4, 0.54, 0.36, 1.76, 0.12), dark, [0, 0, 0], [0, Math.PI / 4, 0]);
+    stone.add(new THREE.OctahedronGeometry(0.114), trim, [0, 2.16, 0]);
+    const frame = new THREE.Mesh(stone.build(), LPVertex({ side: THREE.DoubleSide }));
+    frame.castShadow = frame.receiveShadow = true;
+    const light = new THREE.Mesh(new THREE.BoxGeometry(0.366, 0.46, 0.366),
+      LP(0xffedc9, { emissive: cold ? 0x31bcff : 0xff9232, emissiveIntensity: 2.5 }));
+    light.position.y = 1.54;
+    g.add(frame, light);
     return g;
   }
 
@@ -1507,11 +1468,10 @@ export class SceneManager {
       crack.position.set(Math.cos(a) * r, 0.02, Math.sin(a) * r);
       root.add(crack);
     }
-    // 中轴石板路
-    const path = new THREE.Mesh(new THREE.PlaneGeometry(9, 72), LP(0x59615b, { roughness: 0.96 }));
-    path.rotation.x = -Math.PI / 2;
-    path.position.set(0, 0.018, -4);
-    root.add(path);
+    // 古刹地面是平的，不采样野外起伏。
+    root.add(createStonePavement(-4.5, 4.5, -36, 32, 1.5, (x) => Math.abs(x) < 4.5, 0x546674, () => 0));
+    this.templeInlay.position.set(0, 0.077, -29);
+    root.add(this.templeInlay);
 
     // ---- 山门（z = 30）：残破石牌坊 ----
     const gateZ = 30;
@@ -1595,12 +1555,9 @@ export class SceneManager {
 
     // ---- 幽蓝石灯 ----
     for (const [lx, lz] of [[-9, 22], [9, 20], [-9, 4], [9, 2], [-8, -18], [8, -20]]) {
-      cyl(root, 0.26, 0.32, 0.3, 6, LP(0x4a4e46), lx, 0.15, lz);
-      cyl(root, 0.12, 0.14, 1.1, 6, LP(0x4a4e46), lx, 0.85, lz);
-      box(root, 0.42, 0.44, 0.42, new THREE.MeshStandardMaterial({
-        color: 0x7ac8e8, emissive: 0x2a7ab8, emissiveIntensity: 1.3, flatShading: true, roughness: 0.6,
-      }), lx, 1.62, lz);
-      put(root, new THREE.ConeGeometry(0.42, 0.34, 4), LP(0x4a4e46), lx, 1.95, lz, Math.PI / 4);
+      const lamp = this.makeStoneLamp(true);
+      lamp.position.set(lx, 0, lz);
+      root.add(lamp);
       const glow = new THREE.PointLight(0x4aa8e8, 2.2, 9, 2);
       glow.position.set(lx, 1.7, lz);
       root.add(glow);
@@ -1707,7 +1664,7 @@ export class SceneManager {
     this.capital.visible = id === "capital";
     this.temple.visible = id === "temple";
     this.playRadius = id === "village" ? 33 : id === "capital" ? 72 : id === "temple" ? 38 : 38;
-    setFlatGround(id === "capital" ? 88 : 0);
+    setFlatGround(id === "capital" ? 88 : id === "temple" ? 60 : 0);
     this.platforms = id === "capital" ? CAPITAL_PLATFORMS.slice() : [];
     this.interactables = this.stored.filter((it) => (it.scenes ?? ["village"]).includes(id));
     this.collision.dynamic.length = 0;
@@ -1727,7 +1684,7 @@ export class SceneManager {
       if (fog) { fog.color.setHex(0xe0d8c6); fog.density = 0.0026; }
     } else if (id === "temple") {
       bg?.setHex(0x2a3436);
-      if (fog) { fog.color.setHex(0x2e3a3c); fog.density = 0.022; }
+      if (fog) { fog.color.setHex(0x293c55); fog.density = 0.017; }
     } else if (id === "wilderness") {
       bg?.setHex(0xd7dfdb);
       if (fog) { fog.color.setHex(0xd8e0dc); fog.density = 0.0045; }
@@ -1769,7 +1726,7 @@ export class SceneManager {
     P("dummy", 50, -20, 0.14, false);
     P("road", 0, 40, 0, false);
     P("wallN", 30, 76, 0, true);
-    P("plaza", 0, 0, 0, false);
+    P("plaza", 0, 0, 0.3, false);
     const div = document.createElement("pre");
     div.style.cssText = "position:fixed;left:10px;top:10px;z-index:99999;background:rgba(0,0,0,.88);color:#9fe8a0;font:12px/1.55 monospace;padding:10px 14px;max-height:92vh;overflow:auto;white-space:pre;pointer-events:none";
     div.textContent = `CAPITAL SELF-TEST\n${lines.join("\n")}`;

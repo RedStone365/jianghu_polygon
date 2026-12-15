@@ -1,8 +1,7 @@
 import * as THREE from "three";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { CollisionWorld } from "./collision";
-import { createNpc } from "./ProceduralProps";
-import { LP } from "./meshFactory";
+import { createNpc, gableRoof } from "./ProceduralProps";
+import { GeoBuilder, LP, LPVertex } from "./meshFactory";
 import type { HeroRig } from "./WuxiaCharacterBuilder";
 import type { SceneId } from "./rpg";
 import { rand, TAU } from "./mathx";
@@ -28,7 +27,7 @@ type G = THREE.Group;
  *  材质
  * ===================================================================== */
 const MAT = {
-  mortar: () => LP(0x3e3a33, { roughness: 1 }),
+  mortar: () => LP(0x525c63, { roughness: 1 }),
   tile: () => new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, flatShading: true }),
   curb: () => LP(0x6a7178, { roughness: 0.9 }),
   slabDark: () => LP(0x585f66, { roughness: 0.95 }),
@@ -41,7 +40,6 @@ const MAT = {
   red: () => LP(0x9a343a, { roughness: 0.78 }),
   redDark: () => LP(0x7a242a, { roughness: 0.8 }),
   tileBlue: () => LP(0x4c545e, { roughness: 0.84 }),
-  tileBlue2: () => LP(0x5b636d, { roughness: 0.84 }),
   tileGreen: () => LP(0x3e5a4a, { roughness: 0.86 }),
   white: () => LP(0xdcd6c6, { roughness: 0.94 }),
   paper: () => LP(0xe8ddc2, { roughness: 0.98 }),
@@ -74,16 +72,6 @@ const box = (g: G, w: number, h: number, d: number, mat: THREE.Material, x: numb
 const cyl = (g: G, rt: number, rb: number, h: number, seg: number, mat: THREE.Material, x: number, y: number, z: number, ry = 0) =>
   put(g, new THREE.CylinderGeometry(rt, rb, h, seg), mat, x, y, z, ry);
 
-/** 带矩阵的零件（供 merge 用） */
-function part(geo: THREE.BufferGeometry, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0) {
-  const g2 = geo.clone();
-  const m = new THREE.Matrix4();
-  m.makeRotationFromEuler(new THREE.Euler(rx, ry, rz));
-  m.setPosition(x, y, z);
-  g2.applyMatrix4(m);
-  return g2;
-}
-
 /* =====================================================================
  *  地砖（InstancedMesh）
  * ===================================================================== */
@@ -104,12 +92,12 @@ function buildSlabField(g: G, slabs: Slab[]) {
   const c = new THREE.Color();
   slabs.forEach((s, i) => {
     d.position.set(s.x, s.y, s.z);
-    d.scale.set(s.s * 0.93, 1, s.s * 0.93);
+    d.scale.set(s.s, 1, s.s);
     d.rotation.y = (rand(-0.6, 0.6) * Math.PI) / 180;
     d.updateMatrix();
     mesh.setMatrixAt(i, d.matrix);
-    const base = 0.5 + rand(-0.07, 0.07);
-    c.setRGB(base * 0.8, base * 0.95, base * 1.22);
+    const edge = s.s > 1 && Math.min(Math.abs(s.x), Math.abs(s.z)) > 5;
+    c.setHex(edge ? 0x506572 : s.s > 1 ? 0x86969d : 0x738187).multiplyScalar(rand(0.89, 1.09));
     mesh.setColorAt(i, c);
   });
   mesh.instanceMatrix.needsUpdate = true;
@@ -135,50 +123,6 @@ function buildCurb(g: G, from: number, to: number, at: number, alongX: boolean) 
   }
   mesh.instanceMatrix.needsUpdate = true;
   g.add(mesh);
-}
-
-/* =====================================================================
- *  屋顶：瓦垄合并成单 mesh
- * ===================================================================== */
-function gableRoof(
-  g: G, x: number, y: number, z: number, w: number, d: number, h: number,
-  ry = 0, mat: THREE.Material = MAT.tileBlue(), ridgeMat: THREE.Material = MAT.tileBlue2()
-) {
-  const slope = Math.hypot(d / 2, h) + 0.3;
-  const ang = Math.atan2(h, d / 2);
-  const parts: THREE.BufferGeometry[] = [];
-  for (const s of [-1, 1]) {
-    parts.push(part(new THREE.BoxGeometry(w, 0.14, slope), 0, h / 2 - 0.02, (s * d) / 4, s * ang, 0, 0));
-  }
-  const n = Math.max(6, Math.round(w / 0.32));
-  for (let i = 0; i < n; i++) {
-    const px = -w / 2 + (i + 0.5) * (w / n);
-    for (const s of [-1, 1]) {
-      parts.push(part(new THREE.BoxGeometry(0.11, 0.07, slope * 0.95), px, h / 2 + 0.08, (s * d) / 4, s * ang, 0, 0));
-    }
-  }
-  for (const s of [-1, 1]) {
-    parts.push(part(new THREE.BoxGeometry(w, 0.1, 0.16), 0, 0.02, (s * d) / 2, 0, 0, 0));
-  }
-  const geo = mergeGeometries(parts, false);
-  parts.forEach((p) => p.dispose());
-  if (geo) {
-    const m = new THREE.Mesh(geo, mat);
-    m.position.set(x, y, z);
-    m.rotation.y = ry;
-    m.castShadow = true;
-    m.receiveShadow = true;
-    g.add(m);
-  }
-  box(g, w * 1.02, 0.2, 0.26, ridgeMat, x, y + h + 0.05, z, ry);
-  for (const s of [-1, 1]) {
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.62, 4), ridgeMat);
-    tip.position.set(x + Math.cos(ry) * (s * w) / 2, y + h + 0.32, z - Math.sin(ry) * (s * w) / 2);
-    tip.rotation.z = s * -0.5;
-    tip.rotation.y = ry;
-    tip.castShadow = true;
-    g.add(tip);
-  }
 }
 
 /* =====================================================================
@@ -299,17 +243,13 @@ export function buildCapitalCity(root: G, col: CollisionWorld): CapitalOut {
     }
   };
   const inPlaza = (x: number, z: number) => Math.hypot(x, z) < 15.4;
-  addGrid(-6.5, 6.5, -76, 76, 1.5, 1.42, inPlaza);
-  addGrid(-76, 76, -6.5, 6.5, 1.5, 1.42, inPlaza);
-  // 广场环道
-  for (let i = 0; i < 420; i++) {
-    const a = rand(0, TAU);
-    const r = rand(15.6, 22.8);
-    const x = Math.cos(a) * r, z = Math.sin(a) * r;
-    if (Math.abs(x) < 7) continue;
-    if (Math.abs(z) < 7) continue;
-    slabs.push({ x, z, s: 1.4, y: 0.035 + rand(-0.012, 0.012) });
-  }
+  addGrid(-6.75, 6.75, -75.75, 75.75, 1.5, 1.47, inPlaza);
+  addGrid(-75.75, 75.75, -6.75, 6.75, 1.5, 1.47, inPlaza);
+  // 广场四角与主街对缝，避开小巷。
+  addGrid(-22.75, 22.75, -22.75, 22.75, 1, 0.97, (x, z) => {
+    const r = Math.hypot(x, z);
+    return r < 15.4 || r > 22.8 || [x, z].some(t => Math.abs(t) < 7 || Math.abs(Math.abs(t) - 12.5) < 1.3);
+  });
   const lane = (x0: number, z0: number, x1: number, z1: number, width = 2.2) => {
     const len = Math.hypot(x1 - x0, z1 - z0);
     const dirX = (x1 - x0) / len, dirZ = (z1 - z0) / len;
@@ -320,7 +260,7 @@ export function buildCapitalCity(root: G, col: CollisionWorld): CapitalOut {
         const off = (c - (cols - 1) / 2) * 1.0;
         const x = x0 + dirX * d + nrmX * off;
         const z = z0 + dirZ * d + nrmZ * off;
-        if (blocked(x, z, 0)) continue;
+        if (blocked(x, z, 0) || inPlaza(x, z) || Math.min(Math.abs(x), Math.abs(z)) < 7) continue;
         slabs.push({ x, z, s: 0.96, y: 0.03 + rand(-0.01, 0.01) });
       }
     }
@@ -354,37 +294,35 @@ export function buildCapitalCity(root: G, col: CollisionWorld): CapitalOut {
   const plaza = new THREE.Group();
   put(plaza, new THREE.CylinderGeometry(15.3, 15.8, 0.16, 56), MAT.slabDark(), 0, 0.08, 0);
   put(plaza, new THREE.CylinderGeometry(14.6, 14.6, 0.14, 56), MAT.slabLight(), 0, 0.2, 0);
-  const segs = 24;
-  for (let i = 0; i < segs; i++) {
-    const a0 = (i / segs) * TAU;
-    const wedge = new THREE.CylinderGeometry(9.4, 9.4, 0.12, 3, 1, false, a0, TAU / segs - 0.012);
-    const m = new THREE.Mesh(wedge, i % 2 === 0 ? MAT.slabLight() : MAT.slabDark());
-    m.position.set(0, 0.33, 0);
-    m.receiveShadow = true;
-    plaza.add(m);
+  const inlay = new GeoBuilder();
+  const gold = 0xc79958, ink = 0x304253, ivory = 0xddd1b0;
+  for (const r of [9.45, 9.8, 13.1, 14.35]) {
+    inlay.add(new THREE.RingGeometry(r - 0.11, r, 96), gold, [0, 0.28, 0], [-Math.PI / 2, 0, 0]);
   }
-  for (let i = 0; i < 8; i++) {
-    const a0 = (i / 8) * TAU;
-    const s = new THREE.Mesh(new THREE.CylinderGeometry(8.6, 8.6, 0.1, 3, 1, false, a0, TAU / 8 - 0.02), i % 2 ? MAT.slabDark() : MAT.paper());
-    s.position.set(0, 0.42, 0);
-    plaza.add(s);
-  }
-  const taijiA = new THREE.Mesh(new THREE.CircleGeometry(2.6, 24, 0, Math.PI), MAT.tileBlue());
-  taijiA.rotation.x = -Math.PI / 2;
-  taijiA.position.set(0, 0.48, 0);
-  const taijiB = new THREE.Mesh(new THREE.CircleGeometry(2.6, 24, Math.PI, Math.PI), MAT.paper());
-  taijiB.rotation.x = -Math.PI / 2;
-  taijiB.position.set(0, 0.49, 0);
-  plaza.add(taijiA, taijiB);
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * TAU;
-    for (let k = -1; k <= 1; k++) {
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.03, 0.16), MAT.slabDark());
-      bar.position.set(Math.sin(a) * 10.8 + Math.cos(a) * k * 0.4, 0.4, Math.cos(a) * 10.8 - Math.sin(a) * k * 0.4);
-      bar.rotation.y = a;
-      plaza.add(bar);
+    inlay.add(new THREE.CircleGeometry(9.3, 12, a - Math.PI / 8, Math.PI / 4 - 0.012),
+      i % 2 ? ink : 0x748289, [0, 0.28, 0], [-Math.PI / 2, 0, 0]);
+    // 乾兑离震坤艮坎巽：从内到外画三爻。
+    const gua = [7, 3, 5, 1, 0, 4, 2, 6][i];
+    for (let k = 0; k < 3; k++) {
+      const whole = gua & (1 << k);
+      for (const dx of whole ? [0] : [-1.05, 1.05]) {
+        const r = 10.6 + 0.78 * k;
+        inlay.add(new THREE.BoxGeometry(whole ? 3.8 : 1.7, 0.03, 0.35), gold,
+          [Math.sin(a) * r + Math.cos(a) * dx, 0.29, Math.cos(a) * r - Math.sin(a) * dx], [0, a, 0]);
+      }
     }
   }
+  for (const s of [-1, 1]) {
+    inlay.add(new THREE.CircleGeometry(6, 36, s * Math.PI / 2, Math.PI), s > 0 ? ink : ivory,
+      [0, 0.29, 0], [-Math.PI / 2, 0, 0]);
+    inlay.add(new THREE.CircleGeometry(3, 36), s > 0 ? ink : ivory, [0, 0.3, s * 3], [-Math.PI / 2, 0, 0]);
+    inlay.add(new THREE.CircleGeometry(0.68, 16), s > 0 ? ivory : ink, [0, 0.31, s * 3], [-Math.PI / 2, 0, 0]);
+  }
+  const pattern = new THREE.Mesh(inlay.build(), LPVertex());
+  pattern.receiveShadow = true;
+  plaza.add(pattern);
   g.add(plaza);
   col.addCircle(0, 0, 2.4);
 
@@ -478,9 +416,9 @@ export function buildCapitalCity(root: G, col: CollisionWorld): CapitalOut {
     box(gd, 11, 0.16, 0.24, MAT.red(), 0, 11.6, 2.2);
     box(gd, 10, 3.4, 4.4, MAT.wood(), 0, 12.4, 0);
     for (const sx of [-4.4, -1.5, 1.5, 4.4]) pillar(gd, sx, 10.6, 2.15, 3.2, 0.2);
-    gableRoof(gd, 0, 14.1, 0, 11.4, 5.2, 2.0, 0, MAT.tileGreen());
+    gableRoof(gd, 0, 14.1, 0, 11.4, 5.2, 2.0, 0x34635e);
     box(gd, 6.6, 2.4, 3.4, MAT.wood(), 0, 16.6, 0);
-    gableRoof(gd, 0, 17.8, 0, 7.6, 3.8, 1.5, 0, MAT.tileGreen());
+    gableRoof(gd, 0, 17.8, 0, 7.6, 3.8, 1.5, 0x34635e);
     box(gd, 3.6, 1.0, 0.16, MAT.gold(), 0, 13.0, 2.2);
     gd.position.set(x, 0, z);
     gd.rotation.y = ry;
@@ -512,7 +450,7 @@ export function buildCapitalCity(root: G, col: CollisionWorld): CapitalOut {
     for (const sx of [-7.2, 7.2]) pillar(g, bx + sx, 0.62, bz - 5.0, 5.4);
     box(g, 16.6, 0.3, 0.34, MAT.woodDark(), bx, 0.62 + 5.55, bz + 5.4);
     for (let i = -7; i <= 7; i += 1.4) box(g, 0.34, 0.28, 0.5, MAT.wood(), bx + i, 0.62 + 5.86, bz + 5.4);
-    gableRoof(g, bx, 0.62 + 5.9, bz, 17.4, 12.2, 2.5, 0, MAT.tileBlue());
+    gableRoof(g, bx, 0.62 + 5.9, bz, 17.4, 12.2, 2.5);
     for (const sx of [-5.2, 5.2]) {
       brickWall(g, bx + sx, 0.6, bz - 4.6, 1.5, 8.6, 1.5);
       cyl(g, 1.0, 1.0, 0.32, 8, MAT.brickDark(), bx + sx, 9.3, bz - 4.6);
@@ -707,7 +645,7 @@ export function buildCapitalCity(root: G, col: CollisionWorld): CapitalOut {
     box(g, 4.6, 1.1, 0.18, MAT.woodDark(), bx, 4.5, bz + 6.0);
     box(g, 4.2, 0.8, 0.06, MAT.gold(), bx, 4.5, bz + 6.1);
     box(g, 3.2, 0.5, 0.04, MAT.redDark(), bx, 4.5, bz + 6.14);
-    gableRoof(g, bx, 5.0, bz + 5.6, 15.4, 2.6, 1.2, 0, MAT.tileBlue());
+    gableRoof(g, bx, 5.0, bz + 5.6, 15.4, 2.6, 1.2);
     brickWall(g, bx, 5.0, bz - 1.6, 13.6, 3.4, 9.2, 0, 0xb0a58e);
     for (const sx of [-6.4, 6.4]) pillar(g, bx + sx, 5.0, bz + 4.4, 3.4);
     box(g, 14.6, 0.24, 2.4, MAT.wood(), bx, 5.0, bz + 5.9);
@@ -717,7 +655,7 @@ export function buildCapitalCity(root: G, col: CollisionWorld): CapitalOut {
       box(g, 2.2, 1.7, 0.1, MAT.woodDark(), bx + sx, 6.8, bz + 3.2);
       box(g, 2.0, 1.5, 0.04, MAT.paper(), bx + sx, 6.8, bz + 3.26);
     }
-    gableRoof(g, bx, 8.4, bz, 15.4, 11.4, 2.4, 0, MAT.tileBlue());
+    gableRoof(g, bx, 8.4, bz, 15.4, 11.4, 2.4);
     redLantern(g, bx - 4.6, 4.0, bz + 6.6, 1.1);
     redLantern(g, bx + 4.6, 4.0, bz + 6.6, 1.1);
     redLantern(g, bx - 6.9, 7.6, bz + 7.2, 0.9);
@@ -764,12 +702,12 @@ export function buildCapitalCity(root: G, col: CollisionWorld): CapitalOut {
     wSeg(bx - 7.6, bz + 10.2, 8.4, 0);
     wSeg(bx + 7.6, bz + 10.2, 8.4, 0);
     box(g, 7.4, 4.6, 1.4, MAT.woodDark(), bx, 2.66, bz + 10.2);
-    gableRoof(g, bx, 4.96, bz + 10.2, 8.8, 2.6, 1.2, 0, MAT.tileBlue());
+    gableRoof(g, bx, 4.96, bz + 10.2, 8.8, 2.6, 1.2);
     box(g, 3.4, 0.9, 0.14, MAT.gold(), bx, 4.1, bz + 10.9);
     podium(g, bx - 1.5, bz - 4.5, 14, 9, 0.4);
     brickWall(g, bx - 1.5, 0.4, bz - 8.4, 12.4, 3.6, 0.5, 0, 0xa89a80);
     for (const sx of [-5.4, 0, 5.4]) pillar(g, bx - 1.5 + sx, 0.4, bz - 4.2, 3.6, 0.16);
-    gableRoof(g, bx - 1.5, 4.0, bz - 4.6, 13.4, 8.6, 2.0, 0, MAT.tileBlue());
+    gableRoof(g, bx - 1.5, 4.0, bz - 4.6, 13.4, 8.6, 2.0);
     cyl(g, 0.07, 0.08, 7.0, 6, MAT.woodDark(), bx + 9.4, 3.86, bz + 9.6);
     const flag = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.5), MAT.flag());
     flag.position.set(bx + 10.7, 6.3, bz + 9.6);
@@ -900,7 +838,7 @@ export function buildCapitalCity(root: G, col: CollisionWorld): CapitalOut {
       box(g, 1.9, 1.4, 0.1, MAT.woodDark(), bx + sx, 2.4, bz + 4.9);
       box(g, 1.7, 1.2, 0.04, MAT.paper(), bx + sx, 2.4, bz + 4.95);
     }
-    gableRoof(g, bx, 4.24, bz, 13.6, 11.6, 2.1, 0, MAT.tileBlue());
+    gableRoof(g, bx, 4.24, bz, 13.6, 11.6, 2.1);
     box(g, 3.4, 0.9, 0.16, MAT.woodDark(), bx, 3.3, bz + 5.1);
     box(g, 3.0, 0.62, 0.06, MAT.paper(), bx, 3.3, bz + 5.2);
     for (let r = 0; r < 3; r++) {
@@ -945,7 +883,7 @@ export function buildCapitalCity(root: G, col: CollisionWorld): CapitalOut {
     box(g, 5.0, 1.2, 0.18, MAT.woodDark(), bx, 5.3, bz + 6.4);
     box(g, 4.4, 0.86, 0.06, MAT.gold(), bx, 5.3, bz + 6.5);
     for (let i = -7.5; i <= 7.5; i += 1.5) box(g, 0.36, 0.3, 0.54, MAT.wood(), bx + i, 6.5, bz + 6.1);
-    gableRoof(g, bx, 6.9, bz, 16.6, 14.4, 2.8, 0, MAT.tileBlue());
+    gableRoof(g, bx, 6.9, bz, 16.6, 14.4, 2.8);
     for (const sx of [-5.2, 5.2]) {
       for (let i = 0; i < 2; i++) cyl(g, 0.06, 0.07, 1.9, 6, MAT.woodDark(), bx + sx + i * 1.4, 1.72, bz + 7.6);
       box(g, 2.0, 0.1, 0.12, MAT.wood(), bx + sx + 0.7, 1.4, bz + 7.6);
@@ -1031,16 +969,16 @@ export function buildCapitalCity(root: G, col: CollisionWorld): CapitalOut {
     box(g, 5.4, 1.5, 0.22, MAT.woodDark(), px, 7.8, pz + 0.55);
     box(g, 4.8, 1.1, 0.06, MAT.gold(), px, 7.8, pz + 0.68);
     for (let i = -7; i <= 7; i += 1.0) box(g, 0.3, 0.26, 0.6, MAT.wood(), px + i, 8.05, pz + 0.4);
-    gableRoof(g, px, 8.86, pz, 16.2, 3.0, 1.5, 0, MAT.tileGreen());
-    gableRoof(g, px - 8.6, 7.9, pz, 4.0, 2.4, 1.1, 0, MAT.tileGreen());
-    gableRoof(g, px + 8.6, 7.9, pz, 4.0, 2.4, 1.1, 0, MAT.tileGreen());
+    gableRoof(g, px, 8.86, pz, 16.2, 3.0, 1.5, 0x34635e);
+    gableRoof(g, px - 8.6, 7.9, pz, 4.0, 2.4, 1.1, 0x34635e);
+    gableRoof(g, px + 8.6, 7.9, pz, 4.0, 2.4, 1.1, 0x34635e);
 
     const sx = 9.4, sz = -55;
     podium(g, sx, sz, 9.5, 7.5, 0.3);
     for (const [ox, oz] of [[-3.8, -2.6], [3.8, -2.6], [-3.8, 2.6], [3.8, 2.6]]) {
       pillar(g, sx + ox, 0.3, sz + oz, 3.0, 0.16, MAT.woodDark());
     }
-    gableRoof(g, sx, 3.4, sz, 9.4, 8.4, 1.5, 0, MAT.tileBlue());
+    gableRoof(g, sx, 3.4, sz, 9.4, 8.4, 1.5);
     for (let i = 0; i < 4; i++) {
       cyl(g, 0.06, 0.07, 1.2, 5, MAT.woodDark(), sx - 4.6 + i * 1.5, 0.9, sz - 4.2);
       box(g, 1.2, 0.08, 0.08, MAT.wood(), sx - 4.6 + i * 1.5 + 0.7, 1.4, sz - 4.2);

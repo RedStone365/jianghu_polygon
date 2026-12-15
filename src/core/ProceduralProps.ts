@@ -1,5 +1,4 @@
 import * as THREE from "three";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { GeoBuilder, LP, LPVertex } from "./meshFactory";
 import { WuxiaCharacterBuilder, type HeroRig, type Palette } from "./WuxiaCharacterBuilder";
 import { C } from "./palette";
@@ -68,29 +67,25 @@ export function createDetailedRock(seed = 0): THREE.BufferGeometry {
   }
   geo.computeVertexNormals();
 
-  const flat = geo.toNonIndexed();
-  geo.dispose();
-  const p = flat.attributes.position as THREE.BufferAttribute;
-  const colors = new Float32Array(p.count * 3);
+  const colors = new Float32Array(pos.count * 3);
   const c = new THREE.Color();
-  for (let i = 0; i < p.count; i++) {
-    const y = p.getY(i);
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
     const t = clamp((y + 0.22) / 1.05, 0, 1);
     c.copy(ROCK_LOW).lerp(ROCK_MID, smoothstep(0, 0.55, t)).lerp(ROCK_TOP, smoothstep(0.5, 1, t));
     // 底部 25% 混苔藓
     if (t < 0.3) {
-      const moss = (noise3(p.getX(i) * 3.1, p.getY(i) * 3.1, p.getZ(i) * 3.1) * 0.5 + 0.5);
+      const moss = (noise3(pos.getX(i) * 3.1, pos.getY(i) * 3.1, pos.getZ(i) * 3.1) * 0.5 + 0.5);
       c.lerp(ROCK_MOSS, (1 - t / 0.3) * 0.55 * moss);
     }
     // 细微色差
-    const tint = 0.94 + (noise3(p.getX(i) * 6, p.getY(i) * 6, p.getZ(i) * 6) * 0.5 + 0.5) * 0.12;
+    const tint = 0.94 + (noise3(pos.getX(i) * 6, pos.getY(i) * 6, pos.getZ(i) * 6) * 0.5 + 0.5) * 0.12;
     colors[i * 3] = c.r * tint;
     colors[i * 3 + 1] = c.g * tint;
     colors[i * 3 + 2] = c.b * tint;
   }
-  flat.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-  flat.computeVertexNormals();
-  return flat;
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  return geo;
 }
 
 /** 主石 + 2~4 块半埋碎石 */
@@ -121,6 +116,55 @@ export function createRockCluster(seed = 0): THREE.Group {
 /* =====================================================================
  *  中式屋顶（凹曲屋面 + 翼角上翘）
  * ===================================================================== */
+/** 村屋与城楼共用的双坡瓦顶，整座合批后统一抬升两端翼角。 */
+export function gableRoof(
+  g: THREE.Group, x: number, y: number, z: number, w: number, d: number, rise: number, tile = 0x374b5b
+) {
+  const b = new GeoBuilder();
+  const gold = 0xd79951, ridge = 0x263746, wood = 0x782e26;
+  const half = d / 2, slope = Math.hypot(half, rise), angle = Math.atan2(rise, half);
+  const n = Math.max(6, Math.round(w / 0.34));
+  for (const s of [-1, 1]) {
+    const rz = s * half;
+    b.add(new THREE.BoxGeometry(w, 0.15, slope, n), tile, [0, rise / 2, rz / 2], [s * angle, 0, 0]);
+    b.add(new THREE.BoxGeometry(w, 0.23, 0.2, n), wood, [0, -0.12, rz]);
+    b.add(new THREE.BoxGeometry(w, 0.047, 0.23, n), gold, [0, -0.03, rz]);
+    for (let i = 0; i < n; i++) {
+      const px = w * ((i + 0.5) / n - 0.5);
+      b.add(new THREE.BoxGeometry(0.12, 0.08, slope), ridge, [px, rise / 2 + 0.09, rz / 2], [s * angle, 0, 0]);
+      b.add(new THREE.CylinderGeometry(0.076, 0.076, 0.13, 6), i % 3 ? tile : gold,
+        [px, 0.08, rz], [Math.PI / 2, 0, 0]);
+    }
+    for (const side of [-1, 1]) {
+      const px = side * w / 2;
+      b.add(new THREE.BoxGeometry(0.2, 0.19, slope), ridge, [px, rise / 2 + 0.1, rz / 2], [s * angle, 0, 0]);
+      b.add(new THREE.ConeGeometry(0.14, 0.64, 5), gold, [px, 0.27, rz], [s * 0.5, 0, -side * 0.65]);
+      // 挂穗的朱色宫灯
+      const lx = px - side * 0.66;
+      b.add(new THREE.CylinderGeometry(0.025, 0.025, 1.14, 5), gold, [lx, -0.73, rz]);
+      b.add(new THREE.SphereGeometry(0.267, 8, 5), 0xe43526, [lx, -0.71, rz], [0, 0, 0], [1, 1.32, 1]);
+      for (const h of [-0.4, -1.02]) b.add(new THREE.CylinderGeometry(0.16, 0.16, 0.07, 8), gold, [lx, h, rz]);
+      b.add(new THREE.ConeGeometry(0.08, 0.32, 5), 0xd52020, [lx, -1.23, rz]);
+    }
+  }
+  b.add(new THREE.BoxGeometry(w + 0.12, 0.25, 0.32, n), ridge, [0, rise + 0.12, 0]);
+  b.add(new THREE.BoxGeometry(w + 0.18, 0.06, 0.34, n), gold, [0, rise + 0.22, 0]);
+  for (const s of [-1, 1]) {
+    b.add(new THREE.ConeGeometry(0.23, 0.84, 5), gold, [s * w / 2, rise + 0.48, 0], [0, 0, -s * 0.6]);
+  }
+  const geo = b.build();
+  const v = geo.attributes.position;
+  for (let i = 0; i < v.count; i++) {
+    const t = Math.min(1, Math.abs(v.getX(i)) * 2 / w);
+    v.setY(i, v.getY(i) + t ** 6 * (0.22 + 0.24 * Math.abs(v.getZ(i)) / half));
+  }
+  geo.computeVertexNormals();
+  const roof = new THREE.Mesh(geo, LPVertex());
+  roof.position.set(x, y, z);
+  roof.receiveShadow = roof.castShadow = true;
+  g.add(roof);
+}
+
 export function chineseRoof(
   sides: number, radius: number, height: number, eaveY: number, upturn = 0.6
 ): THREE.BufferGeometry {
@@ -739,6 +783,7 @@ function buildNpcProp(kind?: string): THREE.Group | null {
 export function createNpc(kind: NpcKind): NpcRef {
   const look = NPC_LOOKS[kind] ?? NPC_LOOKS.elder;
   const rig = new WuxiaCharacterBuilder(look.palette, {
+    npc: true,
     hat: look.hat,
     beard: look.beard,
     apron: look.apron,
@@ -972,12 +1017,12 @@ export function buildGround(
   const colors = new Float32Array(pos.count * 3);
 
   const canyon = mode === "canyon";
-  const grass = new THREE.Color(canyon ? 0x7d6a44 : mode === "village" ? 0x6d8153 : 0x64784b);
-  const grass2 = new THREE.Color(canyon ? 0x8d7a52 : mode === "village" ? 0x8a9c60 : 0x7c8f5f);
-  const grass3 = new THREE.Color(canyon ? 0x6a5638 : mode === "village" ? 0x5a6d47 : 0x4f6340);
+  const grass = new THREE.Color(canyon ? 0x7d6a44 : mode === "village" ? 0x5b825b : 0x38705a);
+  const grass2 = new THREE.Color(canyon ? 0x8d7a52 : mode === "village" ? 0x98af72 : 0x74a56a);
+  const grass3 = new THREE.Color(canyon ? 0x6a5638 : mode === "village" ? 0x376853 : 0x25584a);
   const stone = new THREE.Color(canyon ? 0x8c6f5c : 0x878a84);
   const stone2 = new THREE.Color(canyon ? 0x74584a : 0x74766e);
-  const dirt = new THREE.Color(canyon ? 0xa9805a : mode === "village" ? 0x94805e : 0x87755a);
+  const dirt = new THREE.Color(canyon ? 0xa9805a : mode === "village" ? 0x9e8e70 : 0x8d8067);
   const dark = new THREE.Color(canyon ? 0x5a4436 : 0x44503a);
   const tmp = new THREE.Color();
 
@@ -1026,26 +1071,11 @@ export function buildGround(
  *  灌木 / 石块 / 竹林点缀（实例化数据）
  * ===================================================================== */
 export function createBushGeometry(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const push = (geo: THREE.BufferGeometry, color: number, pos: [number, number, number], scale: number) => {
-    const g = geo.toNonIndexed();
-    g.scale(scale, scale * 0.85, scale);
-    g.translate(...pos);
-    const c = new THREE.Color(color);
-    const n = g.attributes.position.count;
-    const arr = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) { arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b; }
-    g.setAttribute("color", new THREE.BufferAttribute(arr, 3));
-    if (!g.attributes.uv) g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(n * 2), 2));
-    parts.push(g);
-  };
-  push(new THREE.IcosahedronGeometry(0.42, 0), 0x4f6a42, [0, 0.32, 0], 1);
-  push(new THREE.IcosahedronGeometry(0.34, 0), 0x5d7a4a, [0.35, 0.26, 0.15], 1);
-  push(new THREE.IcosahedronGeometry(0.3, 0), 0x44603c, [-0.3, 0.24, -0.2], 1);
-  const merged = mergeGeometries(parts, false) as THREE.BufferGeometry;
-  parts.forEach((p) => p.dispose());
-  merged.computeVertexNormals();
-  return merged;
+  const b = new GeoBuilder();
+  b.add(new THREE.IcosahedronGeometry(0.42), 0x4f6a42, [0, 0.32, 0], [0, 0, 0], [1, 0.85, 1]);
+  b.add(new THREE.IcosahedronGeometry(0.34), 0x5d7a4a, [0.35, 0.26, 0.15], [0, 0, 0], [1, 0.85, 1]);
+  b.add(new THREE.IcosahedronGeometry(0.3), 0x44603c, [-0.3, 0.24, -0.2], [0, 0, 0], [1, 0.85, 1]);
+  return b.build();
 }
 
 /* =====================================================================
@@ -1251,11 +1281,41 @@ export function createCoverLayer(
 /* =====================================================================
  *  青石板铺装：错缝方砖（给广场与主街做出实体质感）
  * ===================================================================== */
+/** 嵌铜石雕：外圈回纹、双层莲瓣。与发光的战斗预警分开着色。 */
+export function createLotusInlay(radius: number) {
+  const b = new GeoBuilder();
+  const ink = 0x364954, jade = 0x668789, brass = 0xc19c62;
+  b.add(new THREE.CylinderGeometry(1, 1.035, 0.15, 32), ink, [0, -0.075, 0]);
+  const ring = (r: number, width: number, color: number) =>
+    b.add(new THREE.RingGeometry(r - width, r, 64), color, [0, 0.005, 0], [-Math.PI / 2, 0, 0]);
+  ring(0.987, 0.018, brass);
+  ring(0.941, 0.084, jade);
+  ring(0.833, 0.012, brass);
+  ring(0.202, 0.021, brass);
+  ring(0.16, 0.16, jade);
+  for (let i = 0; i < 16; i++) {
+    const a = i * TAU / 16;
+    const petal = new THREE.Shape();
+    petal.moveTo(0, 0.223);
+    petal.quadraticCurveTo(-0.161, 0.48, 0, 0.8);
+    petal.quadraticCurveTo(0.161, 0.48, 0, 0.223);
+    b.add(new THREE.ShapeGeometry(petal, 5), i % 2 ? 0x516672 : jade, [0, 0.008, 0], [-Math.PI / 2, 0, a]);
+    b.add(new THREE.PlaneGeometry(0.034, 0.034), brass,
+      [Math.sin(a) * 0.899, 0.012, Math.cos(a) * 0.899], [-Math.PI / 2, 0, a + Math.PI / 4], 2);
+    b.add(new THREE.CircleGeometry(1, 4), i % 2 ? jade : brass,
+      [Math.sin(a) * 0.51, 0.012, Math.cos(a) * 0.51], [-Math.PI / 2, 0, a], [0.037, 0.155, 1]);
+  }
+  const mesh = new THREE.Mesh(b.build(), LPVertex({ roughness: 0.9 }));
+  mesh.scale.set(radius, 1, radius);
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
 export function createStonePavement(
   x0: number, x1: number, z0: number, z1: number,
   tile = 1.45,
   accept: (x: number, z: number) => boolean,
-  baseColor = 0x9d9d95
+  baseColor = 0x9d9d95, height = terrainHeight
 ): THREE.InstancedMesh {
   const rows = Math.ceil((z1 - z0) / tile) + 1;
   const cols = Math.ceil((x1 - x0) / tile) + 1;
@@ -1275,7 +1335,7 @@ export function createStonePavement(
     for (let ix = 0; ix < cols; ix++) {
       const cx = x0 + ix * tile + tile * 0.5 + (iz % 2 ? tile * 0.5 : 0);
       if (!accept(cx, cz)) continue;
-      d.position.set(cx, terrainHeight(cx, cz) + 0.015, cz);
+      d.position.set(cx, height(cx, cz) + 0.015, cz);
       d.rotation.set(0, rand(-0.03, 0.03), 0);
       d.scale.set(1, 1, 1);
       d.updateMatrix();
@@ -1337,17 +1397,27 @@ export interface AltarRefs {
   glow: THREE.Mesh;
 }
 
+const tiers = [[7.2, 0.42, 0.21], [5.6, 0.36, 0.58], [4.2, 0.3, 0.92]];
+const stairs = Array.from({ length: 4 }, (_, i) => ({ y: 0.09 + i * 0.18, z: 8 - i * 0.62 }));
+
+/** 八边形顶面和台阶共用建模尺寸。 */
+export function altarHeight(x: number, z: number) {
+  const ax = Math.abs(x), az = Math.abs(z);
+  const r = Math.max(ax, az) + (Math.SQRT2 - 1) * Math.min(ax, az);
+  let height = 0;
+  for (const [radius, h, y] of tiers) if (r <= radius) height = y + h / 2;
+  if (ax <= 1.1) {
+    for (const step of stairs) if (Math.abs(z - step.z) <= 0.31) height = Math.max(height, step.y + 0.09);
+  }
+  return height;
+}
+
 export function createRuinAltar(): AltarRefs {
   const group = new THREE.Group();
   const stone = LP(0x8a6f5c, { roughness: 0.96 });
   const stoneDark = LP(0x6d5648, { roughness: 0.97 });
 
   // 须弥座：三层递减
-  const tiers: [number, number, number][] = [
-    [7.2, 0.42, 0.21],
-    [5.6, 0.36, 0.58],
-    [4.2, 0.3, 0.92],
-  ];
   for (const [r, h, y] of tiers) {
     const t = new THREE.Mesh(new THREE.CylinderGeometry(r, r + 0.18, h, 8), stone);
     t.position.y = y;
@@ -1355,9 +1425,9 @@ export function createRuinAltar(): AltarRefs {
     group.add(t);
   }
   // 台阶（朝向 +Z 入口）
-  for (let i = 0; i < 4; i++) {
+  for (const { y, z } of stairs) {
     const step = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.18, 0.62), stone);
-    step.position.set(0, 0.09 + i * 0.18, 8.0 - i * 0.62);
+    step.position.set(0, y, z);
     step.castShadow = step.receiveShadow = true;
     group.add(step);
   }

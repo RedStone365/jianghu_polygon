@@ -38,7 +38,7 @@ function tintModel(root: THREE.Object3D, color: number, strength: number) {
 function disposeObject(root: THREE.Object3D) {
   root.traverse((o) => {
     const m = o as THREE.Mesh;
-    if (!m.isMesh) return;
+    if (!m.isMesh && !(o as THREE.Line).isLine) return;
     m.geometry.dispose();
     const mats = Array.isArray(m.material) ? m.material : [m.material];
     mats.forEach((x) => x.dispose());

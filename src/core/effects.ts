@@ -1,27 +1,6 @@
 import * as THREE from "three";
-import { rand, TAU, terrainHeight } from "./mathx";
+import { easeOutCubic, rand, TAU, terrainHeight } from "./mathx";
 import { createSilhouette } from "./meshFactory";
-
-/* ---------- 扇形/圆环几何（XZ 平面，基准朝向 +Z） ---------- */
-export function sectorGeometry(radius: number, arc: number, inner = 0.15, seg = 24) {
-  const pos: number[] = [];
-  const idx: number[] = [];
-  const start = -arc / 2;
-  for (let i = 0; i <= seg; i++) {
-    const a = start + (arc * i) / seg;
-    pos.push(Math.sin(a) * inner, 0, Math.cos(a) * inner);
-    pos.push(Math.sin(a) * radius, 0, Math.cos(a) * radius);
-  }
-  for (let i = 0; i < seg; i++) {
-    const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
-    idx.push(a, b, c, b, d, c);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  g.setIndex(idx);
-  g.computeVertexNormals();
-  return g;
-}
 
 /* ---------- 刀光拖尾（Ribbon） ---------- */
 export class RibbonTrail {
@@ -78,24 +57,24 @@ export class RibbonTrail {
     const up = new THREE.Vector3(0, 1, 0);
     const dir = new THREE.Vector3();
     const side = new THREE.Vector3();
-    for (let i = 0; i < this.max; i++) {
-      const k = Math.min(i, n - 1);
-      const cur = this.pts[k];
-      const nxt = this.pts[Math.min(k + 1, n - 1)];
-      dir.subVectors(cur, nxt);
+    for (let i = 0; i < n; i++) {
+      const cur = this.pts[i];
+      dir.subVectors(this.pts[Math.max(0, i - 1)], this.pts[Math.min(i + 1, n - 1)]);
       if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
       dir.normalize();
-      side.crossVectors(dir, up).normalize().multiplyScalar(this.width * (1 - k / this.max));
+      side.crossVectors(dir, up);
+      if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
+      side.normalize().multiplyScalar(this.width * (1 - i / n));
       const o = i * 6;
       p[o] = cur.x + side.x; p[o + 1] = cur.y + side.y; p[o + 2] = cur.z + side.z;
       p[o + 3] = cur.x - side.x; p[o + 4] = cur.y - side.y; p[o + 5] = cur.z - side.z;
-      const f = i < n ? Math.pow(1 - i / Math.max(n, 2), 1.4) : 0;
+      const f = 1.5 * Math.pow(1 - i / (n - 1), 1.4);
       c[o] = this.color.r * f; c[o + 1] = this.color.g * f; c[o + 2] = this.color.b * f;
-      c[o + 3] = this.color.r * f * 0.5; c[o + 4] = this.color.g * f * 0.5; c[o + 5] = this.color.b * f * 0.5;
+      c[o + 3] = this.color.r * f * 0.03; c[o + 4] = this.color.g * f * 0.03; c[o + 5] = this.color.b * f * 0.03;
     }
     this.posAttr.needsUpdate = true;
     this.colAttr.needsUpdate = true;
-    this.geo.setDrawRange(0, (this.max - 1) * 6);
+    this.geo.setDrawRange(0, (n - 1) * 6);
     this.mesh.visible = true;
   }
 
@@ -122,54 +101,142 @@ export class RibbonTrail {
 /* ---------- 粒子（火花 / 血 / 真气） ---------- */
 interface Particle {
   pos: THREE.Vector3; vel: THREE.Vector3; life: number; maxLife: number;
-  size: number; color: THREE.Color; gravity: number; spin: number;
+  size: number; color: THREE.Color; gravity: number;
 }
 
-/* ---------- 冲击波圆环 ---------- */
-interface Ring {
-  mesh: THREE.Mesh; life: number; maxLife: number; from: number; to: number; delay: number;
+/** 同一条细分带：弯成刀弧或涟漪，弧度为零时沿 +Z 拉成直线。 */
+const strip = new THREE.PlaneGeometry(1, 1, 64, 1);
+export function createStroke(arc = 0, color = 0xffffff) {
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      arc: { value: arc }, tint: { value: new THREE.Color(color) }, age: { value: 0 },
+    },
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
+    vertexShader: `
+      uniform float arc;
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        float a = arc * (uv.x - 0.5);
+        if (arc < 0.) {
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(uv.x*2.-1., 0., uv.y*2.-1., 1.);
+          return;
+        }
+        float r = mix(arc > 6.28 ? 0.62 : 0.28, 1.0, uv.y);
+        vec3 p = arc == 0.0 ? vec3(uv.y - 0.5, 0., uv.x)
+                            : vec3(sin(a) * r, 0., cos(a) * r);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.);
+      }
+    `,
+    fragmentShader: `
+      uniform float arc, age;
+      uniform vec3 tint;
+      varying vec2 vUv;
+      float stroke(float d, float w) {
+        return 1. - smoothstep(w, w + max(fwidth(d), 0.002), abs(d));
+      }
+      void main() {
+        // 以极坐标画崩裂和莲纹，两者共用现有笔触池与淡出时钟。
+        if (arc < 0.) {
+          vec2 p = vUv * 2. - 1.;
+          float a = atan(p.y, p.x);
+          float r = length(p);
+          if (r > 1.) discard;
+          float mask = 1. - smoothstep(.74,1.,r);
+          if (arc < -1.5) {
+            float sector = (a + 3.141593) * 1.909859;
+            float id = floor(sector);
+            float k = r * 12.;
+            float zigzag = mix(sin(floor(k)*32.4+id*5.),sin((floor(k)+1.)*32.4+id*5.),fract(k));
+            float x = (fract(sector) - .5) * r + (.064 * zigzag + .055 * sin(14.*r + id)) * min(1.,r*5.);
+            float vein = min(abs(x),abs(x + .035 - abs(fract(r*2.5+id*.37)-.5)*.22)*1.8);
+            float w = .028 * (1. - r);
+            float hot = stroke(vein, w*.5) * (1. - smoothstep(.18,.75,age));
+            float cut = stroke(vein,w*1.65);
+            gl_FragColor = vec4(mix(vec3(.032,.016,.028),tint*3.4,hot), cut*mask*(1.-age*age));
+          } else {
+            float petal = abs(cos(a*4. - age*1.45));
+            float line = stroke(r - .57 - .25*petal,.007) + stroke(r - .29 - .5*petal,.005);
+            line += stroke(r - .9,.009) + stroke(r - .85,.003)*step(.12,cos(a*40.+age*3.));
+            float mist = exp(-abs(r-.64)*7.)*.3;
+            gl_FragColor = vec4(tint*(1.6+line) + .3*line, min(1.,line+mist)*(1.-age*age));
+          }
+          return;
+        }
+        float u = vUv.x;
+        float v = vUv.y;
+        float taper = sin(3.141593 * u);
+        float phase = 6.283185 * (u - age * 0.21);
+        float core, wash, thread, fade;
+        if (arc > 6.28) {
+          // 整圈保留清晰外沿，内圈断续旋开。
+          float d = v - 0.9;
+          core = stroke(d, 0.019);
+          wash = exp(-abs(d) * 7.) * 0.68;
+          thread = stroke(v - 0.56 - 0.09 * sin(phase * 3.), 0.011)
+                   * smoothstep(-0.45, 0.7, cos(phase * 6.));
+          fade = 1. - age;
+        } else {
+          // 两端收锋，亮刃内侧留一层有色笔触和游丝。
+          float w = taper * (1. - age * 0.7);
+          float d = arc == 0. ? abs(v - 0.5) : v - 0.94 + 0.075 * w;
+          core = stroke(d, w * 0.026);
+          wash = exp(-abs(d) * (d > 0. && arc != 0. ? 42. : 6.) / (w + 0.03));
+          float offset = arc == 0. ? -0.23 : 0.26;
+          thread = stroke(d + offset * w * (1. + 0.2 * sin(phase * 2.)), 0.009 * w)
+                   + stroke(d - 0.087 * w, 0.005) * smoothstep(-0.5, 0.5, sin(phase * 5.));
+          fade = smoothstep(0., 0.22, taper) * (1. - age * age);
+        }
+        float light = core + 0.55 * thread;
+        float gleam = arc > 6.28 ? 0.32 : 1.1;
+        vec3 rgb = tint * (0.65 + wash * 0.55 + light) + gleam * light * light;
+        // 弧内沿留一带断墨，不把整片攻击范围涂白。
+        float ink = 0.;
+        if (arc > .5 && arc < 6.28) {
+          float grain = sin(v*193. + 12.*sin(phase) + 2.*sin(36.*u));
+          ink = .64*stroke(v-.69+.08*taper+.035*grain,.062*taper)*smoothstep(-.86,.32,grain);
+        }
+        gl_FragColor = vec4(mix(rgb, vec3(.02,.05,.09), ink), min(1.,light + wash*.86 + ink) * fade);
+      }
+    `,
+  });
+  const mesh = new THREE.Mesh(strip, material);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 3;
+  return mesh;
+}
+
+interface Stroke {
+  mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+  time: number; duration: number; from: number; to: number;
 }
 
 export class Effects {
-  scene: THREE.Scene;
   ribbons: RibbonTrail[] = [];
-
   private sparks: THREE.InstancedMesh;
   private particles: Particle[] = [];
-  private rings: Ring[] = [];
-  private ringPool: THREE.Mesh[] = [];
-  private images: { mesh: THREE.Mesh; life: number }[] = [];
+  private strokes: Stroke[] = [];
+  private images: { mesh: THREE.Mesh; life: number; max: number }[] = [];
   private imgPool: THREE.Mesh[] = [];
-  private slashPool: THREE.Mesh[] = [];
-  private lines: { mesh: THREE.Mesh; life: number; max: number }[] = [];
   private dummy = new THREE.Object3D();
+  private direction = new THREE.Vector3();
 
-  constructor(scene: THREE.Scene) {
-    this.scene = scene;
-    const geo = new THREE.TetrahedronGeometry(0.09, 0);
-    const mat = new THREE.MeshBasicMaterial({ vertexColors: false, color: 0xffffff, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false });
-    this.sparks = new THREE.InstancedMesh(geo, mat, 500);
+  constructor(private scene: THREE.Scene) {
+    const geo = new THREE.OctahedronGeometry(0.09);
+    const mat = new THREE.MeshBasicMaterial({
+      transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    this.sparks = new THREE.InstancedMesh(geo, mat, 480);
     this.sparks.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.sparks.frustumCulled = false;
-    this.sparks.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(500 * 3).fill(1), 3);
+    this.sparks.count = 0;
     scene.add(this.sparks);
-    for (let i = 0; i < 500; i++) {
-      this.dummy.position.set(0, -999, 0);
-      this.dummy.scale.setScalar(0.001);
-      this.dummy.updateMatrix();
-      this.sparks.setMatrixAt(i, this.dummy.matrix);
-    }
 
-    for (let i = 0; i < 14; i++) {
-      const m = new THREE.Mesh(
-        new THREE.RingGeometry(0.86, 1, 40),
-        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false })
-      );
-      m.rotation.x = -Math.PI / 2;
-      m.visible = false;
-      m.renderOrder = 3;
-      scene.add(m);
-      this.ringPool.push(m);
+    for (let i = 0; i < 24; i++) {
+      const mesh = createStroke();
+      mesh.visible = false;
+      scene.add(mesh);
+      this.strokes.push({ mesh, time: 0, duration: 0, from: 0, to: 0 });
     }
 
     const sil = createSilhouette();
@@ -181,17 +248,6 @@ export class Effects {
       scene.add(m);
       this.imgPool.push(m);
     }
-
-    for (let i = 0; i < 8; i++) {
-      const m = new THREE.Mesh(
-        sectorGeometry(1, Math.PI * 0.9, 0.2, 26),
-        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false })
-      );
-      m.visible = false;
-      m.renderOrder = 2;
-      scene.add(m);
-      this.slashPool.push(m);
-    }
   }
 
   trail(color: number, width = 0.24) {
@@ -202,105 +258,85 @@ export class Effects {
 
   spark(pos: THREE.Vector3, count: number, color: number, speed = 6, upBias = 0.6, size = 1, gravity = 18) {
     for (let i = 0; i < count; i++) {
-      if (this.particles.length >= 480) this.particles.shift();
+      if (this.particles.length >= this.sparks.instanceMatrix.count) this.particles.shift();
       const a = rand(0, TAU);
       const s = speed * rand(0.35, 1.2);
+      const life = rand(0.22, 0.55);
       this.particles.push({
         pos: pos.clone().add(new THREE.Vector3(rand(-0.1, 0.1), rand(-0.1, 0.3), rand(-0.1, 0.1))),
         vel: new THREE.Vector3(Math.cos(a) * s, rand(0.3, 1) * speed * upBias, Math.sin(a) * s),
-        life: rand(0.22, 0.55), maxLife: 0.55,
-        size, color: new THREE.Color(color), gravity, spin: rand(-12, 12),
+        life, maxLife: life, size, color: new THREE.Color(color).multiplyScalar(2.1), gravity,
       });
     }
   }
 
+  private stroke(pos: THREE.Vector3, angle: number, arc: number, color: number, duration: number,
+                 from: number, to: number, height: number, delay = 0) {
+    const slot = this.strokes.find(s => !s.mesh.visible);
+    if (!slot) return;
+    const { mesh } = slot;
+    slot.time = -delay;
+    slot.duration = duration;
+    slot.from = from;
+    slot.to = to;
+    mesh.position.set(pos.x, pos.y + height, pos.z);
+    mesh.rotation.set(0, angle, 0, "YXZ");
+    mesh.renderOrder = arc < 0 ? 0 : 3;
+    mesh.scale.set(from, 1, arc === 0 ? to : from);
+    mesh.material.uniforms.arc.value = arc;
+    mesh.material.uniforms.tint.value.set(color);
+    mesh.material.uniforms.age.value = delay ? 1 : 0;
+    mesh.visible = true;
+    return mesh;
+  }
+
   ring(pos: THREE.Vector3, from: number, to: number, color: number, life = 0.55, delay = 0, y = 0.12) {
-    const m = this.ringPool.find((r) => !r.visible);
-    if (!m) return;
-    const mat = m.material as THREE.MeshBasicMaterial;
-    mat.color.set(color);
-    mat.opacity = 0;
-    m.position.set(pos.x, pos.y + y, pos.z);
-    m.scale.setScalar(from);
-    m.visible = true;
-    (m as unknown as { _ring: Ring })._ring = { mesh: m, life: 0, maxLife: life, from, to, delay };
-    this.rings.push((m as unknown as { _ring: Ring })._ring);
+    this.stroke(pos, 0, TAU, color, life, from, to, y, delay);
   }
 
-  /** 扇形刀光（普攻可读性） */
-  sweep(pos: THREE.Vector3, angle: number, radius: number, arc: number, color: number, dur = 0.28) {
-    const m = this.slashPool.find((x) => !x.visible);
-    if (!m) return;
-    const mat = m.material as THREE.MeshBasicMaterial;
-    mat.color.set(color);
-    mat.opacity = 0.5;
-    m.geometry.dispose();
-    m.geometry = sectorGeometry(radius, arc, radius * 0.18, 26);
-    m.position.set(pos.x, pos.y + 0.9, pos.z);
-    m.rotation.set(0, angle, 0);
-    m.scale.setScalar(1);
-    m.visible = true;
-    (m as unknown as { _t: number })._t = dur;
+  sweep(pos: THREE.Vector3, angle: number, radius: number, arc: number, color: number, dur = 0.28, tilt = 0) {
+    if (arc < 0.5) {
+      this.stroke(pos, angle, 0, color, dur, arc * radius, radius, 1.1);
+    } else {
+      const mesh = this.stroke(pos, angle, arc, color, dur, radius * 0.9, radius, 1.1);
+      if (mesh) mesh.rotation.z = tilt;
+    }
   }
 
-  /** 居合刀光：沿线段生成一道横向刀痕（两端渐隐的高光带） */
   slashLine(a: THREE.Vector3, b: THREE.Vector3, color = 0xff6a4a, life = 0.42) {
-    const dir = b.clone().sub(a);
-    const len = Math.max(0.6, dir.length());
-    const segs = 14;
-    const halfW = 0.22;
-    const pos: number[] = [];
-    const col: number[] = [];
-    const idx: number[] = [];
-    const c = new THREE.Color(color);
-    for (let i = 0; i <= segs; i++) {
-      const u = i / segs;
-      const x = (u - 0.5) * len;
-      const k = Math.pow(Math.sin(u * Math.PI), 0.7);
-      for (let s = 0; s < 3; s++) {
-        const w = (s / 2 - 0.5) * 2 * halfW;
-        pos.push(x, 0, w);
-        const fade = k * (1 - Math.abs(s / 2 - 0.5) * 2);
-        col.push(c.r * fade, c.g * fade, c.b * fade);
-      }
-    }
-    for (let i = 0; i < segs; i++) {
-      for (let s = 0; s < 2; s++) {
-        const a0 = i * 3 + s;
-        const b0 = a0 + 3;
-        idx.push(a0, a0 + 1, b0, a0 + 1, b0 + 1, b0);
-      }
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
-    geo.setIndex(idx);
-    geo.computeVertexNormals();
-
-    const mat = new THREE.MeshBasicMaterial({
-      vertexColors: true, transparent: true, opacity: 1, side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending, depthWrite: false,
-    });
-    const mesh = new THREE.Mesh(geo, mat);
-    const mid = a.clone().lerp(b, 0.5);
-    mesh.position.set(mid.x, a.y + 1.0, mid.z);
-    const ang = Math.atan2(dir.x, dir.z);
-    mesh.rotation.y = ang - Math.PI / 2;
-    mesh.renderOrder = 3;
-    this.scene.add(mesh);
-    this.lines.push({ mesh, life, max: life });
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const mesh = this.stroke(a, Math.atan2(dx, dz), 0, color, life, 1.25, a.distanceTo(b), 1);
+    if (mesh) mesh.rotation.x = Math.atan2(a.y - b.y, Math.hypot(dx, dz));
   }
 
-  afterimage(pos: THREE.Vector3, rotY: number, color = 0x2b2b2b, life = 0.45) {    const m = this.imgPool.find((x) => !x.visible);
+  seal(pos: THREE.Vector3, radius: number, color: number, life = 0.72) {
+    this.stroke(pos, 0, -1, color, life, radius * 0.58, radius, 0.128);
+  }
+
+  fracture(pos: THREE.Vector3, radius: number, color: number) {
+    this.stroke(pos, 0, -2, color, 0.82, radius * 0.52, radius, 0.118);
+  }
+
+  /** 切痕穿过命中点，不受角色转身影响。 */
+  cross(pos: THREE.Vector3, yaw: number, color: number, size = 1.35) {
+    for (const s of [-1, 1]) {
+      const a = yaw + s * 0.65;
+      const d = this.direction.set(Math.sin(a) * size, s * 0.57, Math.cos(a) * size);
+      this.slashLine(pos.clone().sub(d), pos.clone().add(d), color, 0.31);
+    }
+  }
+
+  afterimage(pos: THREE.Vector3, rotY: number, color = 0x2b2b2b, life = 0.45) {
+    const m = this.imgPool.find((x) => !x.visible);
     if (!m) return;
     m.position.copy(pos);
     m.rotation.set(0, rotY, 0);
-    m.scale.setScalar(1);
+    m.scale.setScalar(1.16);
     const mat = m.material as THREE.MeshBasicMaterial;
     mat.color.set(color);
     mat.opacity = 0.45;
     m.visible = true;
-    this.images.push({ mesh: m, life });
+    this.images.push({ mesh: m, life, max: life });
   }
 
   update(dt: number) {
@@ -319,41 +355,43 @@ export class Effects {
         p.vel.x *= 0.7;
         p.vel.z *= 0.7;
       }
-    }
-    for (const p of this.particles) {
-      if (n >= 500) break;
+
       const k = p.life / p.maxLife;
       this.dummy.position.copy(p.pos);
-      this.dummy.rotation.set(p.life * p.spin, p.life * p.spin * 0.7, 0);
-      this.dummy.scale.setScalar(p.size * (0.4 + k * 0.9));
+      this.direction.copy(p.vel).normalize();
+      this.dummy.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, this.direction);
+      const size = p.size * Math.sqrt(k);
+      this.dummy.scale.set(0.55 * size, (0.8 + 0.36 * p.vel.length()) * size, 0.55 * size);
       this.dummy.updateMatrix();
       this.sparks.setMatrixAt(n, this.dummy.matrix);
       this.sparks.setColorAt(n, p.color);
       n++;
     }
-    for (let i = n; i < 500; i++) {
-      this.dummy.position.set(0, -999, 0);
-      this.dummy.scale.setScalar(0.001);
-      this.dummy.updateMatrix();
-      this.sparks.setMatrixAt(i, this.dummy.matrix);
+    this.sparks.count = n;
+    if (n > 0) {
+      this.sparks.instanceMatrix.clearUpdateRanges();
+      this.sparks.instanceMatrix.addUpdateRange(0, n * 16);
+      this.sparks.instanceMatrix.needsUpdate = true;
+      const colors = this.sparks.instanceColor!;
+      colors.clearUpdateRanges();
+      colors.addUpdateRange(0, n * 3);
+      colors.needsUpdate = true;
     }
-    this.sparks.instanceMatrix.needsUpdate = true;
-    if (this.sparks.instanceColor) this.sparks.instanceColor.needsUpdate = true;
 
-    // 圆环
-    for (let i = this.rings.length - 1; i >= 0; i--) {
-      const r = this.rings[i];
-      if (r.delay > 0) { r.delay -= dt; continue; }
-      r.life += dt;
-      const t = Math.min(1, r.life / r.maxLife);
-      const mat = r.mesh.material as THREE.MeshBasicMaterial;
-      const s = r.from + (r.to - r.from) * (1 - Math.pow(1 - t, 3));
-      r.mesh.scale.setScalar(s);
-      mat.opacity = (1 - t) * 0.58;
-      if (t >= 1) {
-        r.mesh.visible = false;
-        (r.mesh as unknown as { _ring?: Ring })._ring = undefined;
-        this.rings.splice(i, 1);
+    for (const s of this.strokes) {
+      const m = s.mesh;
+      if (!m.visible) continue;
+      s.time += dt;
+      if (s.time < 0) continue;
+      if (s.time >= s.duration) { m.visible = false; continue; }
+      const t = s.time / s.duration;
+      m.material.uniforms.age.value = t;
+      if (m.material.uniforms.arc.value === 0) {
+        m.scale.x = s.from * (1 - t * 0.65);
+      } else {
+        const spread = m.material.uniforms.arc.value === -2 ? Math.min(1, t * 4) : t;
+        const r = s.from + (s.to - s.from) * easeOutCubic(spread);
+        m.scale.set(r, 1, r);
       }
     }
 
@@ -362,45 +400,17 @@ export class Effects {
       const im = this.images[i];
       im.life -= dt;
       const mat = im.mesh.material as THREE.MeshBasicMaterial;
-      mat.opacity = Math.max(0, im.life / 0.45) * 0.42;
+      mat.opacity = Math.max(0, im.life / im.max) * 0.46;
       if (im.life <= 0) { im.mesh.visible = false; this.images.splice(i, 1); }
     }
 
-    // 扇形刀光
-    for (const m of this.slashPool) {
-      if (!m.visible) continue;
-      const o = m as unknown as { _t: number; _max?: number };
-      if (o._max === undefined) o._max = o._t;
-      o._t -= dt;
-      const k = Math.max(0, o._t / o._max);
-      const mat = m.material as THREE.MeshBasicMaterial;
-      mat.opacity = k * 0.5;
-      m.scale.setScalar(1 + (1 - k) * 0.16);
-      if (o._t <= 0) { m.visible = false; o._max = undefined; }
-    }
-
     for (const r of this.ribbons) r.update(dt);
-
-    // 线段刀光
-    for (let i = this.lines.length - 1; i >= 0; i--) {
-      const L = this.lines[i];
-      L.life -= dt;
-      const k = Math.max(0, L.life / L.max);
-      (L.mesh.material as THREE.MeshBasicMaterial).opacity = k * 0.95;
-      L.mesh.scale.y = 0.45 + k * 0.9;
-      if (L.life <= 0) {
-        this.scene.remove(L.mesh);
-        L.mesh.geometry.dispose();
-        (L.mesh.material as THREE.Material).dispose();
-        this.lines.splice(i, 1);
-      }
-    }
   }
 
   clear() {
     this.particles.length = 0;
-    this.rings.forEach((r) => { r.mesh.visible = false; });
-    this.rings.length = 0;
+    this.sparks.count = 0;
+    for (const s of this.strokes) s.mesh.visible = false;
     this.images.forEach((i) => { i.mesh.visible = false; });
     this.images.length = 0;
     this.ribbons.forEach((r) => r.clear());
