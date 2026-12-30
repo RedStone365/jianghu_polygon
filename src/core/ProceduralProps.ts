@@ -619,7 +619,7 @@ export interface NpcRef {
 /** NPC：复用侠客构建器（四肢 / 呼吸 / 飘动全都有），再挂身份道具 */
 export type NpcKind =
   | "elder" | "smith" | "master" | "peddler" | "innkeeper"
-  | "escort" | "sage" | "doctor" | "coach" | "carter" | "groom";
+  | "escort" | "sage" | "doctor" | "coach" | "carter" | "groom" | "recruiter";
 
 interface NpcLook {
   palette: Palette;
@@ -669,6 +669,14 @@ const NPC_LOOKS: Record<NpcKind, NpcLook> = {
   carter: {
     palette: P({ name: "车夫", outer: 0x6a5a42, inner: 0xc8bda0, trim: 0x8a6a44, sash: 0x7a5a3a, hat: 0xb89a62 }),
     hat: "douli", prop: "whip",
+  },
+  recruiter: {
+    // 门派接引人：青蓝长衫 + 儒巾长须 + 名册卷轴
+    palette: P({
+      name: "接引人", outer: 0x3a506a, inner: 0xe8e2d2, trim: 0xd8a657,
+      sash: 0x8f2f37, pants: 0x2b3038, hat: 0x2e4258, skin: 0xd9b28f, hair: 0x2a2622,
+    }),
+    hat: "guan", beard: true, prop: "scroll",
   },
   groom: {
     // 驿站马夫：褐灰粗布短打 + 束腰 + 草帽 + 汗巾 + 马鞭

@@ -7,11 +7,12 @@
  */
 import * as THREE from "three";
 import type { Game } from "./game";
-import type { Enemy } from "./combat";
+import type { Enemy, HitOpts } from "./combat";
 import { clamp, inRect, inSector, pointToSegmentDist, rand, TAU } from "./mathx";
 import { createStroke } from "./effects";
 import { T } from "./skills";
-import { artCdLeft, artForWeapon, artKey, setArtCd } from "./arts";
+import { artCdLeft, artForSlot, artKey, setArtCd } from "./arts";
+import { gameStore } from "./items";
 import {
   activeMoves, basicMove, ultimateMove,
   type ArtDef, type ArtMove, type HitShape,
@@ -406,7 +407,7 @@ function pickTarget(game: Game, maxDist = 9): Enemy | null {
 /* =======================================================================
  *  招式执行
  * ===================================================================== */
-function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: boolean; fastMul?: number }): void {
+function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: boolean; fastMul?: number; side?: number }): void {
   const p = game.player;
   const facing = p.facing;
   const fast = opts.fastMul ?? 1;
@@ -430,9 +431,10 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
   else if (move.pattern === "delayed") total = (move.delay ?? 0.55) + 0.45;
   else if (move.pattern === "feint") total = 0.52;
   else if (move.pattern === "swords") total = (move.delay ?? 0.45) + hits * interval + 0.32;
+  else if (move.pattern === "shoot") total = 0.28 + (hits - 1) * interval + (move.dashDur ?? 0);
   const dur = Math.max(0.28, total * fast);
   const impact = Math.min(dur * 0.45, 0.1 + (move.pattern === "leap" || move.pattern === "delayed" ? (move.delay ?? move.dashDur ?? 0.4) : 0));
-  p.startAnim?.(move.anim, dur, 1, impact);
+  p.startAnim?.(move.anim, dur, opts.side ?? 1, impact);
   if (move.anim !== "cast" && move.anim !== "shoot") {
     game.trailTimer = Math.max(game.trailTimer ?? 0, dur * 0.55);
   }
@@ -483,7 +485,7 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
       dest.y = groundY(game, dest.x, dest.z);
       clampToPlay(game, dest);
       const leapDur = move.dashDur ?? 0.42;
-      p.leapTo?.(dest, 2.6, leapDur);
+      p.leapTo?.(dest, 3.2, leapDur);
       game.effects?.ring?.(p.pos, 0.3, 1.8, move.color, 0.35);
       game.scheduler.after(leapDur, () => {
         if (p.dead) return;
@@ -665,6 +667,50 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
           return travelled < travel;
         },
       });
+      break;
+    }
+
+    /* ---------------- 飞镖齐射 / 袖箭 ---------------- */
+    case "shoot": {
+      const shots = Math.max(1, move.hits ?? 1);
+      const gap = move.interval ?? 0.05;
+      const spread = move.spread ?? 0.1;
+      const speed = move.speed ?? 36;
+      let startDelay = windup;
+      if (move.dash && move.dashMode === "back") {
+        const from = p.pos.clone();
+        const dest = from.clone().addScaledVector(facingDir(facing), -move.dash);
+        clampToPlay(game, dest);
+        p.invuln = Math.max(p.invuln ?? 0, (move.dashDur ?? 0.16) + 0.06);
+        game.effects?.afterimage?.(from.clone(), facing, move.color, 0.36);
+        dashMover(game, from, dest, move.dashDur ?? 0.16, move.color, facing);
+        startDelay += 0.1;
+      }
+      for (let i = 0; i < shots; i++) {
+        game.scheduler.after(startDelay + i * gap, () => {
+          if (p.dead) return;
+          const ang = facing + (i - (shots - 1) / 2) * spread;
+          const dir = facingDir(ang);
+          const from = p.pos.clone().addScaledVector(dir, 0.55);
+          from.y = groundY(game, p.pos.x, p.pos.z) + 1.15;
+          const dmg = T(game, move.mult * snowMul);
+          const extra: HitOpts = { knock: move.knock ?? 3, knockDir: dir, color: move.color };
+          if (move.stun) extra.stun = move.stun;
+          if (move.knockup) extra.knockup = move.knockup;
+          if (move.slow) extra.slow = move.slow;
+          if (move.bleed) extra.bleed = move.bleed;
+          if (move.armorBreak) extra.armorBreak = move.armorBreak;
+          if (move.poise) extra.poise = move.poise;
+          if (move.forceCrit) extra.forceCrit = true;
+          const proj = game.projectiles?.spawnShuriken(from, dir, speed, dmg, (e) => {
+            game.effects?.spark?.(e.pos.clone().setY(enemyY(game, e) + 1.1), 5, move.accent ?? move.color, 5, 0.6, 0.9);
+          }, extra);
+          if (proj && move.pierce) proj.pierce = Math.max(proj.pierce ?? 0, move.pierce);
+          game.effects?.ring?.(new THREE.Vector3(p.pos.x, (p.pos.y ?? 0) + 1.05, p.pos.z), 0.12, 0.75, move.color, 0.2);
+          game.effects?.spark?.(from, 4, move.accent ?? move.color, 4, 0.3, 0.8);
+        });
+      }
+      game.audio?.slash?.(0.6, 1.9);
       break;
     }
 
@@ -891,17 +937,21 @@ function centreAdd(v: THREE.Vector3, d: THREE.Vector3, step: number): void {
  */
 export function castArtBasic(game: Game): number | null {
   const p = game.player;
-  const art = artForWeapon(game.weaponId);
+  const art = artForSlot((p.activeSlot ?? 0) as 0 | 1, game.weaponId);
   if (!art) return null;
-  if (p.dead || p.anim === "thrust" || p.anim === "slam") return 0;
   const move = basicMove(art);
+  if (!move) return null;
+  if (p.dead || p.anim === "thrust" || p.anim === "slam") return 0;
   // 与兵器普攻同一套起手：转向 → 连携判定 → 踏雪窗口
   p.facing = game.aimAngle;
   const chain = game.combo?.onAttack(game, false);
   if (chain?.chained) game.applyChainMul((chain.mul ?? 1) + (chain.stacks ?? 0) * 0.08);
   game.comboTimer = 1.2;
   game.armSnow?.();
-  performMove(game, art, move, { isBasic: true, fastMul: chain?.fast ?? 1 });
+  // 连挥左右交替（延续近战手感）
+  const side = game.comboSide ?? 1;
+  game.comboSide = -side;
+  performMove(game, art, move, { isBasic: true, fastMul: chain?.fast ?? 1, side });
   return move.cd;
 }
 
@@ -911,7 +961,7 @@ export function castArtBasic(game: Game): number | null {
  */
 export function castArtSlot(game: Game, slot: "ultimate" | number): boolean {
   const p = game.player;
-  const art = artForWeapon(game.weaponId);
+  const art = artForSlot((p.activeSlot ?? 0) as 0 | 1, game.weaponId);
   if (!art) return false;
   if (p.dead) return true;
   const move = slot === "ultimate" ? ultimateMove(art) : activeMoves(art)[slot];
@@ -955,6 +1005,7 @@ export function castArtUltimate(game: Game): boolean {
 }
 
 /** 当前生效套路（供 UI / 调试） */
-export function currentArtDef(weaponId: Parameters<typeof artForWeapon>[0]): ArtDef | null {
-  return artForWeapon(weaponId);
+export function currentArtDef(weaponId: Parameters<typeof artForSlot>[1]): ArtDef | null {
+  const slot = (gameStore.getState().active ?? 0) as 0 | 1;
+  return artForSlot(slot, weaponId);
 }

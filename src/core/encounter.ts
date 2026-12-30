@@ -5,6 +5,7 @@ import { rand, TAU, terrainHeight } from "./mathx";
 import { addCopper, addExp, addMaterial, rpgStore } from "./rpg";
 import { codexEncounter } from "./codex";
 import { bountyEvent } from "./bounty";
+import { tryScrollDrop } from "./school";
 import { addToInventory, makeItem } from "./items";
 import { RARITY } from "./palette";
 
@@ -235,6 +236,16 @@ export class EncounterSystem {
     if (a.resolved) {
       codexEncounter(a.type);
       bountyEvent("encounter");
+      // 野外奇遇有 25% 概率给一张古谱残卷
+      const drop = tryScrollDrop(0.25);
+      if (drop) {
+        this.game.toast(drop.learned
+          ? `奇遇所得残卷集齐 · 参悟《${drop.artName}》`
+          : `奇遇所得：${drop.name} ${drop.count}/${drop.need}`);
+        this.game.effects.ring(this.game.player.pos, 0.4, 2.6, 0xffd166, 0.7);
+        this.game.audio.pickup(3);
+        if (drop.learned) this.game.ui.banner(`古 谱 现 世 · ${drop.artName}`, 2.0);
+      }
     }
     this.game.scene.remove(a.group);
     a.group.traverse((o) => {
@@ -469,7 +480,7 @@ export class EncounterSystem {
     this.game.effects.spark(a.pos.clone().setY(1.4), 26, 0x9fe8ff, 7, 0.9, 1.3);
     this.game.effects.ring(p.pos, 0.5, 3.4, 0x9fe8ff, 0.9);
     this.game.audio.pickup(4);
-    this.game.toast(`参悟剑意 · 获得 ${exp} 经验与 1 点悟性（按 K 查看心法）`);
+    this.game.toast(`参悟剑意 · 获得 ${exp} 经验与 1 点悟性（按 T 查看心法）`);
     if (gained > 0) {
       this.game.player.refreshStats();
       this.game.toast("境界提升 · 属性点 +4 · 悟性 +1");

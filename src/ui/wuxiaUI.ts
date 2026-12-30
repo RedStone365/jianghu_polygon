@@ -3,8 +3,11 @@ import type { Game } from "../core/game";
 import { RARITY, WEAPONS, type WeaponId } from "../core/palette";
 import { addToInventory, equipItem, gameStore, itemCrit, itemDps, removeFromInventory, type WeaponItem } from "../core/items";
 import { rpgStore } from "../core/rpg";
-import { artCdLeft, artForWeapon, equippedArtDef } from "../core/arts";
-import { SCHOOL_NAME, activeMoves, basicMove, moveHotkey, ultimateMove, type ArtDef } from "../core/SchoolsAndArtsConfig";
+import { artCdLeft, artForSlot, boundArtDef, type Slot } from "../core/arts";
+import {
+  SCHOOL_NAME, activeMoves, basicMove, moveHotkey, ultimateMove,
+  type ArtDef, type MartialArtSkill,
+} from "../core/SchoolsAndArtsConfig";
 
 const ICONS: Record<WeaponId, string> = {
   greatsword: `<path d="M12 2.5l2.2 3.4v10.4H9.8V5.9z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6.6 16.3h10.8M10.4 18.2h3.2M12 18.2v3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>`,
@@ -115,10 +118,11 @@ export class WuxiaUI {
 
   destroy() { this.unsub(); this.unsubRpg(); }
 
-  /** 套路相关状态（当前兵器 / 已启用套路 / 已学列表）变化时才重绘武学栏 */
+  /** 套路相关状态（当前兵器 / 当前槽位 / 主副手绑定 / 已学列表）变化时才重绘武学栏 */
   private barKey() {
     const s = rpgStore.getState();
-    return `${this.game.weaponId}|${s.equippedArt ?? ""}|${(s.learnedArts ?? []).join(",")}`;
+    const slot = (this.game.player?.activeSlot ?? gameStore.getState().active ?? 0) as Slot;
+    return `${this.game.weaponId}|${slot}|${s.activePrimaryArtId}|${s.activeSecondaryArtId}|${(s.learnedArts ?? []).join(",")}`;
   }
 
   /** 面板里启用/卸下套路后调用 */
@@ -129,21 +133,24 @@ export class WuxiaUI {
     this.renderWeaponSlots();
   }
 
-  /** 武学栏上方：当前生效套路名 */
+  /** 武学栏上方：当前槽位生效的套路名（绑定不匹配时提示回落） */
   private renderArtBadge() {
     if (!this.artBadge) return;
-    const active = artForWeapon(this.game.weaponId);
-    const eq = equippedArtDef();
-    if (active) {
-      const hex = `#${active.color.toString(16).padStart(6, "0")}`;
-      this.artBadge.classList.remove("hidden");
-      this.artBadge.innerHTML = `<i style="background:${hex}"></i>${SCHOOL_NAME[active.school]} · 《${active.name}》<small>T 更换套路</small>`;
-    } else if (eq) {
-      this.artBadge.classList.remove("hidden");
-      this.artBadge.innerHTML = `已启用《${eq.name}》<small>当前兵器不适用</small>`;
-    } else {
+    const slot = (this.game.player?.activeSlot ?? gameStore.getState().active ?? 0) as Slot;
+    const active = artForSlot(slot, this.game.weaponId);
+    const bound = boundArtDef(slot);
+    if (!active) {
       this.artBadge.classList.add("hidden");
       this.artBadge.innerHTML = "";
+      return;
+    }
+    const hex = `#${active.color.toString(16).padStart(6, "0")}`;
+    const hand = slot === 0 ? "主手" : "副手";
+    this.artBadge.classList.remove("hidden");
+    if (bound && bound.id !== active.id) {
+      this.artBadge.innerHTML = `<i style="background:${hex}"></i>${hand}《${bound.name}》与兵器不符 · 暂用《${active.name}》<small>K 更换套路</small>`;
+    } else {
+      this.artBadge.innerHTML = `<i style="background:${hex}"></i>${SCHOOL_NAME[active.schoolId] ?? ""} · 《${active.name}》<small>K 武学套路</small>`;
     }
   }
 
@@ -183,17 +190,14 @@ export class WuxiaUI {
     }).join("");
     this.weaponSlotsEl.innerHTML = slots;
 
-    const def = WEAPONS[this.game.weaponId];
-    const ultCd = Math.max(0, this.game.ultCd);
-    const ultReady = ultCd <= 0;
-    const art = artForWeapon(this.game.weaponId);
+    const art = artForSlot((this.game.player?.activeSlot ?? st.active ?? 0) as Slot, this.game.weaponId);
     this.renderArtBadge();
 
     if (art) {
       // 套路生效：LMB 基础招 / RMB 收尾大招 / Q E G X Z V 中间招式
       const color = `#${art.color.toString(16).padStart(6, "0")}`;
       const acts = activeMoves(art);
-      const list: { key: string; move: typeof art.moves[number]; kind: "basic" | "active" | "ultimate"; icon: string }[] = [
+      const list: { key: string; move: MartialArtSkill; kind: "basic" | "active" | "ultimate"; icon: string }[] = [
         { key: "LMB", move: basicMove(art), kind: "basic", icon: SKILL_ICONS.basic },
         { key: "RMB", move: ultimateMove(art), kind: "ultimate", icon: SKILL_ICONS.ult },
         ...acts.map((m, i) => ({ key: moveHotkey(art, m), move: m, kind: "active" as const, icon: SKILL_ICONS.art })),
@@ -224,23 +228,6 @@ export class WuxiaUI {
           <span class="nm">${s2.name}</span>
           ${s2.cd > 0 ? `<div class="cd" data-cd="art" style="transform:scaleY(${Math.min(1, s2.cd / (s2.total || 1))})"></div>` : ""}
         </div>`).join("");
-    } else {
-      const skills = [
-        { key: "LMB", icon: SKILL_ICONS.basic, name: def.basicName, cd: 0 },
-        { key: "RMB", icon: SKILL_ICONS.ult, name: def.ultName, cd: ultCd, total: def.cd },
-        { key: "SPC", icon: SKILL_ICONS.dash, name: "轻功", cd: 0 },
-        { key: "⇧", icon: SKILL_ICONS.dash, name: "掠影步", cd: 0 },
-        { key: "R", icon: SKILL_ICONS.ult, name: "江湖绝学", cd: this.game.artCd, total: 9 },
-        { key: "TAB", icon: SKILL_ICONS.swap, name: "易武", cd: 0 },
-        { key: "K", icon: SKILL_ICONS.xinfa, name: "心法", cd: 0 },
-      ];
-      this.skillSlotsEl.innerHTML = skills.map((s2) => `
-        <div class="slot ${s2.key === "RMB" && ultReady ? "active" : ""}">
-          <span class="key">${s2.key}</span>
-          <svg viewBox="0 0 24 24" style="color:${s2.key === "RMB" ? "var(--gold)" : "var(--paper)"}">${s2.icon}</svg>
-          <span class="nm">${s2.name}</span>
-          ${s2.cd > 0 ? `<div class="cd" data-cd="${s2.key === "R" ? "art" : "ult"}" style="transform:scaleY(${Math.min(1, s2.cd / (s2.total || 1))})"></div>` : ""}
-        </div>`).join("");
     }
   }
 
@@ -268,16 +255,6 @@ export class WuxiaUI {
       this.rageBar.classList.toggle("full", rage >= 100);
     }
 
-    // 套路生效时，兵器绝学的冷却不再显示，也不触发重绘
-    if (!artForWeapon(this.game.weaponId)) {
-      const cdEl = this.skillSlotsEl.querySelector('[data-cd="ult"]') as HTMLElement | null;
-      if (cdEl) {
-        const def = WEAPONS[this.game.weaponId];
-        cdEl.style.transform = `scaleY(${Math.min(1, Math.max(0, this.game.ultCd / def.cd))})`;
-      } else if (this.game.ultCd > 0) {
-        this.renderWeaponSlots();
-      }
-    }
     // 套路招式：冷却遮罩 + 真气不足置灰
     this.skillSlotsEl.querySelectorAll<HTMLElement>("[data-artmove]").forEach((el) => {
       const key = el.dataset.artmove!;

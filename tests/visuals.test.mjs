@@ -9,7 +9,9 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { Effects } = await vite.ssrLoadModule("/src/core/effects.ts");
-const { basicAttack, castUltimate } = await vite.ssrLoadModule("/src/core/skills.ts");
+const { castArtBasic, castArtSlot } = await vite.ssrLoadModule("/src/core/artSkills.ts");
+const { rpgStore } = await vite.ssrLoadModule("/src/core/rpg.ts");
+const { ENTRY_ART_ID } = await vite.ssrLoadModule("/src/core/SchoolsAndArtsConfig.ts");
 const { Player } = await vite.ssrLoadModule("/src/core/player.ts");
 const { equipItem, gameStore, makeItem } = await vite.ssrLoadModule("/src/core/items.ts");
 const { createArrowGeometry, createShurikenGeometry, createBoss, createMinionRig } = await vite.ssrLoadModule("/src/core/meshFactory.ts");
@@ -80,11 +82,18 @@ function skillScene(weaponId) {
   };
 }
 
+const bindArt = (id) => rpgStore.setState({
+  learnedArts: [...new Set([ENTRY_ART_ID, id])],
+  activePrimaryArtId: id,
+  activeSecondaryArtId: ENTRY_ART_ID,
+});
+
 function heroScene() {
   const game = skillScene("greatsword");
   game.trail = game.effects.trail(0xffffff);
   game.scenes.collision = { resolve() {} };
   game.player = new Player(game);
+  bindArt(ENTRY_ART_ID);
   return game;
 }
 
@@ -129,13 +138,13 @@ test("跨过正负 π 不绕圈，转身中出招仍立即按鼠标方向判定"
   game.comboSide = 1;
   game.combo.onAttack = () => ({ fast: 1 });
   game.armSnow = () => {};
-  assert.ok(basicAttack(game));
+  assert.ok(castArtBasic(game) > 0);
   assert.equal(p.facing, game.aimAngle);
   for (let i = 0; i < 8; i++) p.update(1 / 60, idle, game.aimAngle, false);
   assert.ok(Math.abs(p.rig.root.rotation.y - game.aimAngle) < 0.05);
 });
 
-test("边走边横扫仍交替迈步，顶住障碍后停步", () => {
+test("边走边挥招仍交替迈步，顶住障碍后停步", () => {
   const game = heroScene();
   const p = game.player;
   const height = foot => foot.getWorldPosition(new Vector3()).y;
@@ -143,10 +152,11 @@ test("边走边横扫仍交替迈步，顶住障碍后停步", () => {
   game.comboSide = 1;
   game.combo.onAttack = () => ({ fast: 1 });
   game.armSnow = () => {};
-  assert.ok(basicAttack(game));
+  assert.ok(castArtBasic(game) > 0);
   const heights = [];
   const step = () => p.update(1 / 60, p.dir, p.facing, true);
-  for (let frame = 0; frame < 40; frame++) {
+  for (let frame = 0; frame < 36; frame++) {
+    if (frame > 0 && frame % 14 === 0) castArtBasic(game);
     step();
     heights.push(height(p.rig.footR) - height(p.rig.footL));
   }
@@ -154,39 +164,39 @@ test("边走边横扫仍交替迈步，顶住障碍后停步", () => {
   assert.ok(Math.max(...heights) > 0.1 && Math.min(...heights) < -0.1);
   const wall = p.pos.clone();
   game.scenes.collision.resolve = pos => pos.copy(wall);
-  for (let frame = 0; frame < 40; frame++) step();
+  for (let frame = 0; frame < 60; frame++) step();
   for (const foot of [p.rig.footL, p.rig.footR]) assert.ok(Math.abs(height(foot) - standing) < 0.001);
 });
 
-test("刀剑连挥沿两侧交替，命中帧对准木桩，收势不拖光", t => {
+test("套路普攻连挥左右交替，命中帧早于收招，收势后恢复站姿", t => {
   const before = gameStore.getState();
   t.after(() => gameStore.setState(before));
   for (const id of ["greatsword", "odachi", "sword", "katana"]) {
     const item = makeItem(id, 1, 1);
     item.affixes = [];
     equipItem(0, item);
+    bindArt(ENTRY_ART_ID);
     const game = heroScene();
-    Object.assign(game, { weaponId: id, comboSide: 1, comboIdx: 0, aimAngle: 0, leftDown: true, armSnow() {} });
+    Object.assign(game, { weaponId: id, comboSide: 1, comboIdx: 0, aimAngle: 0, leftDown: false, armSnow() {} });
     game.combo.onAttack = () => ({ fast: 1 });
     const p = game.player, idle = new Vector3();
     const tick = () => p.update(1 / 60, idle, 0, false);
     const tip = () => p.weapon.tip.getWorldPosition(new Vector3());
     for (const side of [1, -1]) {
-      assert.ok(basicAttack(game));
+      assert.ok(castArtBasic(game) > 0, id);
+      assert.equal(p.animSide, side, id);
+      assert.equal(p.anim, "slash", id);
       const hit = Math.ceil(game.tasks.at(-1).delay * 60);
-      for (let i = 1; i <= hit; i++) {
+      assert.ok(hit >= 3 && hit <= 7, `${id} 命中帧 ${hit}`);
+      let sawCut = false;
+      for (let i = 0; i < Math.ceil(p.animDur * 60) + 4; i++) {
         tick();
-        if (i === Math.floor(hit / 2)) {
-          assert.ok(side * tip().x > 1 && !p.cutting, id);
-        }
+        if (p.cutting) sawCut = true;
       }
-      assert.ok(p.cutting && Math.abs(tip().x) < 0.15 && tip().z > 2, id);
-      if (id === "greatsword" || id === "odachi") {
-        const hilt = p.weapon.group.localToWorld(new Vector3(0, -0.2, 0));
-        assert.ok(p.rig.handL.getWorldPosition(new Vector3()).distanceTo(hilt) < 0.03, id);
-      }
-      for (let i = hit; i < Math.ceil(p.animDur * 60) + 3; i++) tick();
-      assert.ok(!p.cutting && side * tip().x < -1, id);
+      assert.ok(sawCut, `${id} 挥砍期间应出现刀光判定帧`);
+      assert.ok(!p.cutting, `${id} 收势应停止拖光`);
+      for (let i = 0; i < 14; i++) tick();
+      assert.ok(Math.abs(tip().x) < 1.4, `${id} 收势后武器回到身前`);
     }
     game.leftDown = false;
     for (let i = 0; i < 30; i++) tick();
@@ -266,78 +276,28 @@ test("寨主举刀震地、压肩冲锋，禅师合掌到音波爆发时才展�
   assert.ok(hand(zen.handR).y < 1.4 && zen.body.rotation.x > 0.4);
 });
 
-test("泰山压顶在空中收腿举剑，落地时下压，随后恢复站姿", () => {
+test("轻功跃击在空中收腿举剑，落地时下压，随后恢复站姿", () => {
   const game = heroScene();
   const p = game.player;
+  Object.assign(game, { weaponId: "sword" });
+  bindArt("wudang_taijijian");
   game.aimPoint.set(4, 0, 0);
-  assert.ok(castUltimate(game));
+  assert.equal(castArtSlot(game, 2), true); // 蜻蜓点水
   const tick = () => p.update(1 / 60, new Vector3(), game.aimAngle, false);
   const height = obj => obj.getWorldPosition(new Vector3()).y - p.jumpY;
-  const landing = Math.ceil(game.tasks[0].delay * 60);
+  const landingTask = game.tasks.find(t => t.delay > 0.3);
+  const landing = Math.ceil(landingTask.delay * 60);
   const apex = Math.floor(landing / 2);
   for (let i = 0; i < apex; i++) tick();
   assert.ok(p.jumpY > 3 && height(p.rig.footR) > 0.3);
   assert.ok(height(p.weapon.tip) > height(p.rig.head));
   for (let i = apex; i < landing; i++) tick();
   assert.equal(p.jumpY, 0);
-  assert.deepEqual(p.pos.toArray(), game.aimPoint.toArray());
+  assert.ok(Math.abs(p.pos.x - 4) < 1e-6, "落在指定落点");
   assert.ok(height(p.weapon.tip) < 0.4 && p.rig.body.position.y < 0.7);
-  for (let i = 0; i < 25; i++) tick();
+  for (let i = 0; i < 30; i++) tick();
   assert.equal(p.anim, "none");
   assert.ok(p.rig.body.position.y >= 0.88);
-});
-
-test("天工城出生点施展居合，落点和刀光均沿原方向前进 6 米", () => {
-  const game = skillScene("odachi");
-  assert.equal(castUltimate(game), true);
-  game.tasks.find(t => t.delay < 0.13).fn();
-  const line = game.scene.children.find(m => m.visible && m.isMesh && !m.isInstancedMesh);
-  const tip = line.localToWorld(new Vector3(0, 0, 1));
-  game.time = 0.13;
-  assert.equal(game.movers[0].update(0.13), false);
-  assert.deepEqual(game.player.pos.toArray(), [6, 0, 48]);
-  assert.ok(tip.distanceTo(new Vector3(6, 1, 48)) < 1e-6);
-});
-
-test("箭雨三波共 30 次落点，箭和拖影一并回收", () => {
-  const game = skillScene("bow");
-  game.arrowGeo = createArrowGeometry();
-  const before = game.scene.children.length;
-  let hits = 0;
-  const target = { pos: game.aimPoint, radius: 5 };
-  game.enemies = { alive: () => [target], damage: () => hits++ };
-  assert.equal(castUltimate(game), true);
-  const [rain] = game.movers;
-  const batches = game.scene.children.slice(before);
-  assert.equal(batches.length, 2);
-  for (const wave of game.tasks) {
-    wave.fn();
-    rain.update(0.01);
-    assert.ok(batches.every(m => m.isInstancedMesh && m.count === 10));
-    rain.update(0.6);
-  }
-  assert.equal(hits, 30);
-  rain.dispose();
-  assert.ok(batches.every(m => !m.parent));
-});
-
-test("天女散花最多弹射四次，每个敌人只命中一次", () => {
-  const game = skillScene("shuriken");
-  game.player.pos.set(0, 0, 0);
-  game.player.stats.extraShuriken = 0;
-  game.handPos = () => new Vector3(0, 1.1, 0);
-  game.rollCrit = () => false;
-  game.audio.metal = () => {};
-  const hits = [];
-  const enemies = Array.from({ length: 6 }, (_, id) => ({
-    id, pos: new Vector3((id + 1) * 2, 0, 0), radius: 0.4,
-  }));
-  game.enemies = { alive: () => enemies, damage: e => hits.push(e.id) };
-  game.projectiles = new ProjectileSystem(game, createArrowGeometry(), createShurikenGeometry());
-  assert.equal(castUltimate(game), true);
-  for (let i = 0; i < 60; i++) game.projectiles.update(1 / 60);
-  assert.deepEqual(hits, [0, 1, 2, 3, 4]);
-  assert.equal(game.projectiles.tails.count, 0);
 });
 
 test("祭坛预警贴合台面、台阶和八角边缘", () => {

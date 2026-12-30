@@ -454,6 +454,24 @@ export class SceneManager {
     });
     avoid.push({ x: ev.x, z: ev.z, r: 1.8 });
 
+    // 门派接引人（广场东北侧，拜师 / 判师）
+    const recruiter = createNpc("recruiter");
+    const rv = new THREE.Vector3(6.0, 0, -6.2);
+    recruiter.root.position.set(rv.x, terrainHeight(rv.x, rv.z), rv.z);
+    recruiter.root.rotation.y = Math.atan2(-rv.x, -rv.z);
+    root.add(recruiter.root);
+    const recruiterTag = makeNameTag("门派接引人", "#9fe8ff");
+    recruiterTag.position.set(0, 2.5, 0);
+    recruiter.root.add(recruiterTag);
+    this.npcs.push(recruiter.rig);
+    col.addCircle(rv.x, rv.z, 0.42);
+    this.stored.push({
+      id: "recruiterVillage", label: "门派接引人 · 拜师 / 判师", kind: "npc",
+      pos: rv.clone(), radius: 3.0,
+      scenes: ["village"],
+    });
+    avoid.push({ x: rv.x, z: rv.z, r: 1.8 });
+
     // 村口牌坊 + 传送（屏幕右上角）
     const gate = createGate();
     const gv = new THREE.Vector3(0, 0, -20);

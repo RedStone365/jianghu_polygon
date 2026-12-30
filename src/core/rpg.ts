@@ -2,7 +2,7 @@ import { createStore } from "zustand/vanilla";
 import { gameStore, statsFromItem, type Affix, type Stats, type WeaponItem } from "./items";
 import { RARITY, WEAPONS, type WeaponId } from "./palette";
 import { qiMaxBonus, regenMul, spentInsight, XINFA_MAX, type XinfaSlice } from "./xinfa";
-import { ALL_ART_IDS, ART_BY_ID } from "./SchoolsAndArtsConfig";
+import { ART_BY_ID, ENTRY_ART_ID, SCHOOL_BY_ID, SCROLL_BY_ART } from "./SchoolsAndArtsConfig";
 
 export type SceneId = "village" | "wilderness" | "canyon" | "capital" | "temple";
 
@@ -87,10 +87,17 @@ export interface RPGState {  level: number;
   unlockedXinfa: Record<string, number>;
   /** 悟性点（升级 +1，学心法消耗） */
   insightPoints: number;
-  /** 已学会的武学套路（v7 新增） */
+  /** 所属门派（"none" = 无门派散人） */
+  schoolId: string;
+  /** 门派声望（拜师后累积，达标解锁镇派武学） */
+  schoolReputation: number;
+  /** 已学会的武学套路 */
   learnedArts: string[];
-  /** 当前启用的套路；null 表示使用兵器本身武学 */
-  equippedArt: string | null;
+  /** 主手 / 副手各自绑定的套路 id（与兵器类型不匹配时回落散人入门功法） */
+  activePrimaryArtId: string;
+  activeSecondaryArtId: string;
+  /** 古谱残卷：artId -> 数量 */
+  artScrolls: Record<string, number>;
   /** 已探索到黑风峡谷 */
   canyonUnlocked: boolean;
 
@@ -135,8 +142,12 @@ export const rpgStore = createStore<RPGState>(() => ({
   questProgress: 0,
   unlockedXinfa: {},
   insightPoints: 0,
-  learnedArts: [...ALL_ART_IDS],
-  equippedArt: null,
+  schoolId: "none",
+  schoolReputation: 0,
+  learnedArts: [ENTRY_ART_ID],
+  activePrimaryArtId: ENTRY_ART_ID,
+  activeSecondaryArtId: ENTRY_ART_ID,
+  artScrolls: {},
   canyonUnlocked: false,
   comboBest: 0,
   comboTotal: 0,
@@ -295,7 +306,7 @@ export function weaponAtkMul(item: WeaponItem | null): number {
 /* =====================================================================
  *  存档
  * ===================================================================== */
-export const SAVE_VERSION = 7;
+export const SAVE_VERSION = 8;
 
 export interface SaveData {
   version: number;
@@ -326,10 +337,17 @@ export interface SaveData {
   activeBuffs: ActiveBuff[];
   /** 回城点（v6 新增） */
   homePoint: SceneId;
-  /** 已学会的武学套路（v7 新增） */
+  /** 所属门派（v8 新增，默认 "none" 无门派） */
+  schoolId: string;
+  /** 门派声望（v8 新增） */
+  schoolReputation: number;
+  /** 已学会的武学套路（v7 引入，v8 起默认含入门功法） */
   learnedArts: string[];
-  /** 当前启用套路（v7 新增） */
-  equippedArt: string | null;
+  /** 主手 / 副手绑定的套路（v8 新增） */
+  activePrimaryArtId: string;
+  activeSecondaryArtId: string;
+  /** 古谱残卷数量（v8 新增） */
+  artScrolls: Record<string, number>;
 }
 
 const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
@@ -368,16 +386,44 @@ const cleanCount = (v: unknown): Record<string, number> => {
 
 /**
  * 武学套路清洗：
- * - 字段缺失（v6 及更早旧档）→ 默认已学会第一批全部 8 套，保证老玩家可立即体验
+ * - 字段缺失（v7 及更早旧档）→ 至少包含散人入门功法，保证随时能出招
  * - 已有列表 → 只保留合法 id，去重
  */
 const cleanArts = (v: unknown): string[] => {
-  if (!Array.isArray(v)) return [...ALL_ART_IDS];
   const out: string[] = [];
-  for (const x of v) {
-    if (typeof x === "string" && x in ART_BY_ID && !out.includes(x)) out.push(x);
+  const add = (id: string) => {
+    if (id in ART_BY_ID && !out.includes(id)) out.push(id);
+  };
+  if (Array.isArray(v)) {
+    for (const x of v) if (typeof x === "string") add(x);
+  }
+  if (!out.includes(ENTRY_ART_ID)) out.unshift(ENTRY_ART_ID);
+  return out;
+};
+
+/** 古谱残卷清洗：只接受已登记的残卷 id，数量夹在 0~need */
+const cleanScrolls = (v: unknown): Record<string, number> => {
+  const out: Record<string, number> = {};
+  if (v && typeof v === "object") {
+    for (const [k, n] of Object.entries(v as Record<string, unknown>)) {
+      const def = SCROLL_BY_ART[k];
+      if (!def) continue;
+      const val = Math.min(def.need, num0(n));
+      if (val > 0) out[k] = val;
+    }
   }
   return out;
+};
+
+/** 绑定槽位清洗：必须已学会、已实装且与槽位兵器匹配，否则回落入门功法 */
+const cleanBind = (v: unknown, learned: string[], weaponId: WeaponId | null | undefined): string => {
+  if (typeof v === "string" && learned.includes(v)) {
+    const a = ART_BY_ID[v];
+    if (a && a.playable !== false && a.skills?.length && weaponId && a.requiredWeaponTypes.includes(weaponId)) {
+      return v;
+    }
+  }
+  return ENTRY_ART_ID;
 };
 
 /** 兵器清洗：旧档没有 affixes 时补空数组，非法字段全部兜底 */
@@ -468,9 +514,24 @@ export function migrateSave(raw: unknown): SaveData | null {
     : [];
   const homePoint = normScene(d.homePoint);
   const learnedArts = cleanArts(d.learnedArts ?? rpgIn.learnedArts);
-  const eqRaw = d.equippedArt ?? rpgIn.equippedArt;
-  const equippedArt =
-    typeof eqRaw === "string" && eqRaw in ART_BY_ID && learnedArts.includes(eqRaw) ? eqRaw : null;
+  const schoolRaw = d.schoolId ?? rpgIn.schoolId;
+  const schoolId =
+    typeof schoolRaw === "string" && (schoolRaw === "none" || schoolRaw in SCHOOL_BY_ID) ? schoolRaw : "none";
+  const schoolReputation = Math.min(9999, num0(d.schoolReputation ?? rpgIn.schoolReputation));
+  const artScrolls = cleanScrolls(d.artScrolls ?? rpgIn.artScrolls);
+  const w0 = slots[0]?.weaponId ?? null;
+  const w1 = slots[1]?.weaponId ?? null;
+  let activePrimaryArtId = cleanBind(d.activePrimaryArtId ?? rpgIn.activePrimaryArtId, learnedArts, w0);
+  let activeSecondaryArtId = cleanBind(d.activeSecondaryArtId ?? rpgIn.activeSecondaryArtId, learnedArts, w1);
+  // v7 旧档只有 equippedArt：按兵器匹配自动挂载到主 / 副手，其余回落入门功法
+  const legacyEq = d.equippedArt ?? rpgIn.equippedArt;
+  if (typeof legacyEq === "string" && learnedArts.includes(legacyEq)) {
+    const la = ART_BY_ID[legacyEq];
+    if (la && la.playable !== false && la.skills?.length) {
+      if (w0 && la.requiredWeaponTypes.includes(w0)) activePrimaryArtId = legacyEq;
+      if (w1 && la.requiredWeaponTypes.includes(w1)) activeSecondaryArtId = legacyEq;
+    }
+  }
   const bountyActive = cleanStr(bountyIn.active);
   const bountyProgress = cleanCount(bountyIn.progress);
   const bountyClaimed = cleanStr(bountyIn.claimed);
@@ -510,8 +571,12 @@ export function migrateSave(raw: unknown): SaveData | null {
       discoveredMaps,
       activeBuffs,
       homePoint,
+      schoolId,
+      schoolReputation,
       learnedArts,
-      equippedArt,
+      activePrimaryArtId,
+      activeSecondaryArtId,
+      artScrolls,
       scene,
       savedAt: num(rpgIn.savedAt, num(d.time, Date.now())),
     },
@@ -527,8 +592,12 @@ export function migrateSave(raw: unknown): SaveData | null {
     discoveredMaps,
     activeBuffs,
     homePoint,
+    schoolId,
+    schoolReputation,
     learnedArts,
-    equippedArt,
+    activePrimaryArtId,
+    activeSecondaryArtId,
+    artScrolls,
   };
 }
 
@@ -567,8 +636,12 @@ export function saveGame(scene: SceneId, pos: { x: number; z: number }, hp: numb
         discoveredMaps: [...r.discoveredMaps],
         activeBuffs: r.activeBuffs.map((b) => ({ ...b })),
         homePoint: r.homePoint,
+        schoolId: r.schoolId,
+        schoolReputation: r.schoolReputation,
         learnedArts: [...r.learnedArts],
-        equippedArt: r.equippedArt,
+        activePrimaryArtId: r.activePrimaryArtId,
+        activeSecondaryArtId: r.activeSecondaryArtId,
+        artScrolls: { ...r.artScrolls },
         scene, savedAt: Date.now(),
       },
       slots: st.slots.map((i) => (i ? { ...i, affixes: [...i.affixes] } : null)),
@@ -589,8 +662,12 @@ export function saveGame(scene: SceneId, pos: { x: number; z: number }, hp: numb
       discoveredMaps: [...r.discoveredMaps],
       activeBuffs: r.activeBuffs.map((b) => ({ ...b })),
       homePoint: r.homePoint,
+      schoolId: r.schoolId,
+      schoolReputation: r.schoolReputation,
       learnedArts: [...r.learnedArts],
-      equippedArt: r.equippedArt,
+      activePrimaryArtId: r.activePrimaryArtId,
+      activeSecondaryArtId: r.activeSecondaryArtId,
+      artScrolls: { ...r.artScrolls },
     };
     // 存档不再落全局本地键：由 Game.saveNow 写入当前账号的云端名籍（并按账号镜像到本地）
     rpgStore.setState({ savedAt: data.time, hasSave: true });
@@ -625,8 +702,12 @@ export function newGameState() {
     questIndex: 0, questProgress: 0,
     unlockedXinfa: {},
     insightPoints: 0,
-    learnedArts: [...ALL_ART_IDS],
-    equippedArt: null,
+    schoolId: "none",
+    schoolReputation: 0,
+    learnedArts: [ENTRY_ART_ID],
+    activePrimaryArtId: ENTRY_ART_ID,
+    activeSecondaryArtId: ENTRY_ART_ID,
+    artScrolls: {},
     canyonUnlocked: false,
     comboBest: 0, comboTotal: 0,
     rage: 0,

@@ -1,23 +1,28 @@
 /**
- * 门派与武学套路配置（第一批：武当 / 少林 / 峨眉 / 丐帮，共 8 套武学 54 招）
+ * 门派与武学套路配置（八大门派 + 散人 + 古谱残卷）
  *
  * 纯数据模块，不依赖 store / THREE / DOM，供存档清洗、技能执行器与界面共用。
- * 战斗为纯 ARPG 判定：冷却 + 真气 + 倍率 + 攻击形状/位移 + 状态（STUN / KNOCKUP /
- * BLEED / ARMOR_BREAK / PULL / SLOW）+ 削韧，没有虚招/架招克制。
+ * 武器不再自带技能：一切招式都来自 MartialArtSet.skills；
+ * 战斗为纯 ARPG 判定（冷却 + 真气 + 倍率 + 攻击形状/位移 + 状态 + 削韧），没有虚招/架招克制。
  */
 import type { WeaponId } from "./palette";
 
-export type SchoolId = "wudang" | "shaolin" | "emei" | "gaibang";
+export type SchoolId =
+  | "none"
+  | "wudang" | "shaolin" | "emei" | "gaibang"
+  | "tangmen" | "jinyiwei" | "junzitang" | "jilegu";
 
 export type ArtId =
-  | "wudang_taijijian"
-  | "wudang_taijiquan"
-  | "shaolin_weituogun"
-  | "shaolin_longzhua"
-  | "emei_libieci"
-  | "emei_yunvjian"
-  | "gaibang_lianhuazhang"
-  | "gaibang_dagoubang";
+  | "jianghu_cuqian"
+  | "wudang_taijijian" | "wudang_taijiquan"
+  | "shaolin_weituogun" | "shaolin_longzhua" | "shaolin_taizuchangquan"
+  | "emei_libieci" | "emei_yunvjian" | "emei_jindingmianzhang"
+  | "gaibang_lianhuazhang" | "gaibang_dagoubang" | "gaibang_kusangbang"
+  | "tangmen_mihunbiao" | "tangmen_jinsheci"
+  | "jinyiwei_yingzhuagong" | "jinyiwei_zhuihunzhua"
+  | "junzitang_luoyingfeihua" | "junzitang_xiaoyaotui"
+  | "jilegu_zhuifengdao" | "jilegu_duoming13"
+  | "ancient_xuezhai" | "ancient_canhe";
 
 export type MoveKind = "basic" | "active" | "ultimate";
 
@@ -37,10 +42,11 @@ export type MoveKind = "basic" | "active" | "ultimate";
  */
 export type ArtPattern =
   | "strike" | "field" | "leap" | "dash" | "blink" | "pull"
-  | "wave" | "buff" | "delayed" | "feint" | "swords";
+  | "wave" | "buff" | "delayed" | "feint" | "swords" | "shoot";
 
 export type FxStyle =
-  | "taiji-sword" | "taiji" | "staff" | "claw" | "dagger" | "petal" | "ice" | "lotus" | "bamboo";
+  | "taiji-sword" | "taiji" | "staff" | "claw" | "dagger" | "petal" | "ice" | "lotus" | "bamboo"
+  | "basic" | "dart" | "blade";
 
 export type MoveAnim = "slash" | "swipe" | "thrust" | "slam" | "cast" | "shoot";
 
@@ -56,7 +62,7 @@ export interface HitShape {
   offset?: number;
 }
 
-export interface ArtMove {
+export interface MartialArtSkill {
   id: string;
   name: string;
   kind: MoveKind;
@@ -88,6 +94,10 @@ export interface ArtMove {
   pull?: number;
   /** wave 飞行距离 */
   travel?: number;
+  /** shoot：相邻飞镖的夹角（弧度）与飞行速度 / 穿透次数 */
+  spread?: number;
+  speed?: number;
+  pierce?: number;
   /** 位移距离（dash / leap / blink / feint 用） */
   dash?: number;
   dashDur?: number;
@@ -133,46 +143,60 @@ export interface SchoolDef {
   name: string;
   motto: string;
   color: number;
+  /** 拜入师门赠送的套路（已实装） */
+  starterArtIds: ArtId[];
+  /** 镇派套路（声望达标解锁；可能仍为预留） */
+  supremeArtId?: ArtId;
+  /** 声望解锁阈值 */
+  repThreshold: number;
+  /** 门派其余预留套路（展示用） */
+  reservedArtIds?: ArtId[];
 }
 
-export interface ArtDef {
+export type ArtTier = "basic" | "advanced" | "supreme" | "ancient";
+
+export interface MartialArtSet {
   id: ArtId;
-  school: SchoolId;
   name: string;
-  /** advanced = 进阶；ultimate = 镇派 */
-  tier: "advanced" | "ultimate";
-  /** 适用兵器 */
-  weapons: WeaponId[];
+  /** 所属门派 / 势力；散人为 none */
+  schoolId: SchoolId;
+  tier: ArtTier;
+  /** 适用武器类型（可多选） */
+  requiredWeaponTypes: WeaponId[];
   motto: string;
   style: FxStyle;
   color: number;
-  moves: ArtMove[];
+  /** 是否已实装可战斗招式；false 表示预留配置 */
+  playable?: boolean;
+  /** 未习得 / 预留时的获取提示 */
+  hint?: string;
+  /** 古谱残卷需求（集齐后自动习得） */
+  scrollNeed?: number;
+  /** 6~8 个独立技能 */
+  skills: MartialArtSkill[];
 }
+
+/** 兼容旧命名 */
+export type ArtMove = MartialArtSkill;
+export type ArtDef = MartialArtSet;
 
 /** 套路招式的按键：普攻 LMB / 收尾 RMB / 中间招式依次 Q E G X Z V */
 export const ART_ACTIVE_KEYS = ["Q", "E", "G", "X", "Z", "V"] as const;
 
-export const SCHOOLS: SchoolDef[] = [
-  { id: "wudang", name: "武当", motto: "以柔克刚，后发先至", color: 0x7fe3ff },
-  { id: "shaolin", name: "少林", motto: "刚猛沉雄，一力降十会", color: 0xffd166 },
-  { id: "emei", name: "峨眉", motto: "轻灵迅捷，剑出如鸿", color: 0x9fe6ff },
-  { id: "gaibang", name: "丐帮", motto: "刚柔并济，棒扫群雄", color: 0x6ee08a },
-];
-
-export const ARTS: ArtDef[] = [
+const LEGACY_ARTS: ArtDef[] = [
   /* =====================================================================
    *  武当派
    * ===================================================================== */
   {
     id: "wudang_taijijian",
-    school: "wudang",
+    schoolId: "wudang",
     name: "太极剑法",
     tier: "advanced",
-    weapons: ["sword"],
+    requiredWeaponTypes: ["sword"],
     motto: "剑走轻灵，圆转如意",
     style: "taiji-sword",
     color: 0x7fe3ff,
-    moves: [
+    skills: [
       {
         id: "sanyue", name: "三环套月", kind: "basic",
         desc: "向前三段快速剑斩，总倍率 1.2，命中每段回复 3 点真气。",
@@ -235,14 +259,14 @@ export const ARTS: ArtDef[] = [
   },
   {
     id: "wudang_taijiquan",
-    school: "wudang",
+    schoolId: "wudang",
     name: "太极拳",
-    tier: "ultimate",
-    weapons: ["knuckles"],
+    tier: "supreme",
+    requiredWeaponTypes: ["knuckles"],
     motto: "一羽不能加，蝇虫不能落",
     style: "taiji",
     color: 0x9fe8ff,
-    moves: [
+    skills: [
       {
         id: "qishi", name: "起势", kind: "basic",
         desc: "双掌前推气劲，倍率 1.1。",
@@ -309,14 +333,14 @@ export const ARTS: ArtDef[] = [
    * ===================================================================== */
   {
     id: "shaolin_weituogun",
-    school: "shaolin",
+    schoolId: "shaolin",
     name: "韦陀棍法",
     tier: "advanced",
-    weapons: ["spear"],
+    requiredWeaponTypes: ["spear"],
     motto: "棍如韦陀，镇守山门",
     style: "staff",
     color: 0xffd166,
-    moves: [
+    skills: [
       {
         id: "bocao", name: "拨草寻蛇", kind: "basic",
         desc: "横扫接前刺两段，总倍率 1.2。",
@@ -370,14 +394,14 @@ export const ARTS: ArtDef[] = [
   },
   {
     id: "shaolin_longzhua",
-    school: "shaolin",
+    schoolId: "shaolin",
     name: "龙爪手",
-    tier: "ultimate",
-    weapons: ["knuckles", "claw"],
+    tier: "supreme",
+    requiredWeaponTypes: ["knuckles", "claw"],
     motto: "擒龙控鹤，爪裂金石",
     style: "claw",
     color: 0xffc04a,
-    moves: [
+    skills: [
       {
         id: "nayun", name: "拿云式", kind: "basic",
         desc: "快速双爪挥击，倍率 1.15，有概率叠加流血。",
@@ -445,14 +469,14 @@ export const ARTS: ArtDef[] = [
    * ===================================================================== */
   {
     id: "emei_libieci",
-    school: "emei",
+    schoolId: "emei",
     name: "离别刺",
     tier: "advanced",
-    weapons: ["dagger"],
+    requiredWeaponTypes: ["dagger"],
     motto: "一寸相思一寸灰",
     style: "dagger",
     color: 0xff7aa8,
-    moves: [
+    skills: [
       {
         id: "xiangsi", name: "相思无尽", kind: "basic",
         desc: "极速双刺连击，总倍率 1.1。",
@@ -508,14 +532,14 @@ export const ARTS: ArtDef[] = [
   },
   {
     id: "emei_yunvjian",
-    school: "emei",
+    schoolId: "emei",
     name: "玉女剑法",
-    tier: "ultimate",
-    weapons: ["sword"],
+    tier: "supreme",
+    requiredWeaponTypes: ["sword"],
     motto: "冰心素影，剑雨无声",
     style: "ice",
     color: 0x9fe6ff,
-    moves: [
+    skills: [
       {
         id: "qingyin", name: "清音绝响", kind: "basic",
         desc: "轻盈斜劈两段，总倍率 1.15。",
@@ -581,14 +605,14 @@ export const ARTS: ArtDef[] = [
    * ===================================================================== */
   {
     id: "gaibang_lianhuazhang",
-    school: "gaibang",
+    schoolId: "gaibang",
     name: "莲花掌",
     tier: "advanced",
-    weapons: ["knuckles"],
+    requiredWeaponTypes: ["knuckles"],
     motto: "掌出如莲，刚猛无俦",
     style: "lotus",
     color: 0xffb347,
-    moves: [
+    skills: [
       {
         id: "bubu", name: "步步生莲", kind: "basic",
         desc: "刚猛直拳接摆拳，总倍率 1.2。",
@@ -642,14 +666,14 @@ export const ARTS: ArtDef[] = [
   },
   {
     id: "gaibang_dagoubang",
-    school: "gaibang",
+    schoolId: "gaibang",
     name: "打狗棒法",
-    tier: "ultimate",
-    weapons: ["spear"],
+    tier: "supreme",
+    requiredWeaponTypes: ["spear"],
     motto: "棒影天下无狗",
     style: "bamboo",
     color: 0x6ee08a,
-    moves: [
+    skills: [
       {
         id: "bangda", name: "棒打双犬", kind: "basic",
         desc: "灵动左右点刺两段，总倍率 1.15。",
@@ -719,37 +743,624 @@ export const ARTS: ArtDef[] = [
   },
 ];
 
-export const ART_BY_ID: Record<string, ArtDef> = Object.fromEntries(ARTS.map((a) => [a.id, a]));
+/* =====================================================================
+ *  散人入门套路（无门派默认赠送，适配全部兵器）
+ * ===================================================================== */
+const NEW_ARTS: ArtDef[] = [
+  {
+    id: "jianghu_cuqian",
+    schoolId: "none",
+    name: "江湖粗浅功",
+    tier: "basic",
+    requiredWeaponTypes: ["greatsword", "sword", "odachi", "katana", "spear", "bow", "claw", "shuriken", "knuckles", "dagger"],
+    motto: "行走江湖，先求自保",
+    style: "basic",
+    color: 0xcfd6d8,
+    hint: "散人入门功法，人人皆可修习",
+    skills: [
+      {
+        id: "caokou", name: "粗浅砍击", kind: "basic",
+        desc: "顺手持械一击，倍率 1.0，不耗真气。",
+        cd: 0.65, qi: 0, pattern: "strike", mult: 1.0,
+        shape: { kind: "sector", range: 3.2, arc: 1.5 },
+        knock: 3, poise: 6, color: 0xd8dee0, accent: 0xf2ecde,
+        style: "basic", anim: "slash",
+      },
+      {
+        id: "zhongji", name: "沉肩重击", kind: "active",
+        desc: "沉肩递出重招，倍率 1.6，击退并削减韧性。",
+        cd: 4, qi: 8, pattern: "strike", mult: 1.6,
+        shape: { kind: "rect", range: 3.8, width: 0.75 },
+        knock: 6, poise: 24, color: 0xd8dee0, accent: 0xffffff,
+        style: "basic", anim: "thrust",
+      },
+      {
+        id: "saoye", name: "扫叶式", kind: "active",
+        desc: "回身横扫周身，倍率 1.35，击退近身敌人。",
+        cd: 5, qi: 10, pattern: "strike", mult: 1.35,
+        shape: { kind: "circle", range: 3.0 },
+        knock: 8, poise: 10, color: 0xcfd6d8, accent: 0xf2ecde,
+        style: "basic", anim: "swipe",
+      },
+      {
+        id: "tubu", name: "突步刺击", kind: "active",
+        desc: "垫步前冲突刺，倍率 1.45，附带破甲。",
+        cd: 4.5, qi: 10, pattern: "dash", mult: 1.45,
+        shape: { kind: "rect", range: 4.2, width: 0.7 },
+        dash: 3.2, dashDur: 0.12, dashMode: "forward", hitAt: "path",
+        knock: 4, poise: 16, armorBreak: 4, color: 0xd8dee0, accent: 0xffffff,
+        style: "basic", anim: "thrust",
+      },
+      {
+        id: "huti", name: "护体架势", kind: "active",
+        desc: "收招护身 2.2 秒：减伤 30%，并震开近身敌人。",
+        cd: 10, qi: 12, pattern: "buff", mult: 0,
+        shape: { kind: "circle", range: 2.8 },
+        guard: { dur: 2.2, dr: 0.3 }, shove: 9,
+        color: 0xcfd6d8, accent: 0xf2ecde, style: "basic", anim: "cast",
+      },
+      {
+        id: "pinming", name: "拼命一击", kind: "ultimate",
+        desc: "倾力一击，倍率 2.4，眩晕 1.0 秒并大幅击退。",
+        cd: 12, qi: 24, pattern: "strike", mult: 2.4,
+        shape: { kind: "sector", range: 4.2, arc: 2.1 },
+        knock: 11, poise: 50, stun: 1.0, shake: 0.5, hitstop: 0.05,
+        color: 0xe8e2d2, accent: 0xffffff, style: "basic", anim: "slash",
+        banner: "拼 命 一 击",
+      },
+    ],
+  },
+
+  /* =====================================================================
+   *  唐门
+   * ===================================================================== */
+  {
+    id: "tangmen_mihunbiao",
+    schoolId: "tangmen",
+    name: "迷魂镖",
+    tier: "advanced",
+    requiredWeaponTypes: ["shuriken"],
+    motto: "一镖迷魂，见血封喉",
+    style: "dart",
+    color: 0x9a7ad8,
+    hint: "拜入唐门修习",
+    skills: [
+      {
+        id: "lianzhu", name: "连珠镖", kind: "basic",
+        desc: "指尖连发两镖，每镖倍率 0.45。",
+        cd: 0.55, qi: 0, pattern: "shoot", mult: 0.45, hits: 2, interval: 0.07,
+        spread: 0.02, speed: 36, shape: { kind: "rect", range: 12, width: 0.3 },
+        knock: 2, poise: 4, color: 0x9a7ad8, accent: 0xb8ffd0,
+        style: "dart", anim: "shoot",
+      },
+      {
+        id: "mihunyan", name: "迷魂毒烟", kind: "active",
+        desc: "周身撒出毒烟 1.6 秒，四段伤害（每段 0.45）并迟缓 2 秒。",
+        cd: 7, qi: 18, pattern: "field", mult: 0.45, hits: 4, interval: 0.4,
+        shape: { kind: "circle", range: 3.8 },
+        knock: 2, poise: 4, slow: 2.0, color: 0x8f6ad8, accent: 0xb8ffd0,
+        style: "dart", anim: "cast",
+      },
+      {
+        id: "xiulizhen", name: "袖里针", kind: "active",
+        desc: "扇面射出三枚透骨针，每枚倍率 0.6，附加流血。",
+        cd: 4.5, qi: 12, pattern: "shoot", mult: 0.6, hits: 3, interval: 0.04,
+        spread: 0.11, speed: 40, shape: { kind: "rect", range: 13, width: 0.3 },
+        knock: 2, poise: 6, bleed: 1, color: 0x9a7ad8, accent: 0xd8ffb0,
+        style: "dart", anim: "shoot",
+      },
+      {
+        id: "dusha", name: "毒砂掌", kind: "active",
+        desc: "近身拍出毒砂掌，倍率 1.4，迟缓 1.5 秒。",
+        cd: 5, qi: 14, pattern: "dash", mult: 1.4,
+        shape: { kind: "rect", range: 4.0, width: 0.9 },
+        dash: 2.6, dashDur: 0.12, dashMode: "forward", hitAt: "dest",
+        knock: 5, poise: 18, slow: 1.5, color: 0x8f6ad8, accent: 0xb8ffd0,
+        style: "dart", anim: "thrust",
+      },
+      {
+        id: "zimu", name: "子母镖", kind: "active",
+        desc: "四镖齐发，每镖倍率 0.55，破甲并穿透一人。",
+        cd: 6, qi: 18, pattern: "shoot", mult: 0.55, hits: 4, interval: 0.04,
+        spread: 0.065, speed: 38, pierce: 1, shape: { kind: "rect", range: 13, width: 0.3 },
+        knock: 3, poise: 8, armorBreak: 5, color: 0x9a7ad8, accent: 0xd8ffb0,
+        style: "dart", anim: "shoot",
+      },
+      {
+        id: "baoyu", name: "暴雨梨花", kind: "ultimate",
+        desc: "九枚毒镖如暴雨倾泻，每镖倍率 0.34，附眩晕 0.8 秒与迟缓 1.5 秒。",
+        cd: 16, qi: 38, pattern: "shoot", mult: 0.34, hits: 9, interval: 0.025,
+        spread: 0.13, speed: 42, shape: { kind: "rect", range: 15, width: 0.35 },
+        knock: 3, poise: 8, stun: 0.8, slow: 1.5, shake: 0.45,
+        color: 0x9a7ad8, accent: 0xe8ffb0, style: "dart", anim: "shoot",
+        banner: "暴 雨 梨 花",
+      },
+    ],
+  },
+
+  /* =====================================================================
+   *  锦衣卫
+   * ===================================================================== */
+  {
+    id: "jinyiwei_yingzhuagong",
+    schoolId: "jinyiwei",
+    name: "鹰爪功",
+    tier: "advanced",
+    requiredWeaponTypes: ["claw"],
+    motto: "鹰击长空，爪裂咽喉",
+    style: "claw",
+    color: 0xffb84a,
+    hint: "拜入锦衣卫修习",
+    skills: [
+      {
+        id: "yingji", name: "鹰击式", kind: "basic",
+        desc: "双爪连挥两段，总倍率 1.2。",
+        cd: 0.6, qi: 0, pattern: "strike", mult: 0.6, hits: 2, interval: 0.08,
+        shape: { kind: "sector", range: 2.9, arc: 1.2 },
+        knock: 2, poise: 6, color: 0xffb84a, accent: 0xfff0c0,
+        style: "claw", anim: "swipe",
+      },
+      {
+        id: "lieshi", name: "撕心裂肺", kind: "active",
+        desc: "欺身爪击，倍率 1.55，附加流血。",
+        cd: 4, qi: 12, pattern: "dash", mult: 1.55,
+        shape: { kind: "sector", range: 3.0, arc: 1.35 },
+        dash: 3.0, dashDur: 0.11, dashMode: "forward", hitAt: "dest",
+        knock: 5, poise: 26, bleed: 1, color: 0xffb84a, accent: 0xfff0c0,
+        style: "claw", anim: "swipe",
+      },
+      {
+        id: "suohou", name: "锁喉擒拿", kind: "active",
+        desc: "隔空将前方敌人扣至身前，倍率 1.25，眩晕 0.8 秒。",
+        cd: 6, qi: 16, pattern: "pull", mult: 1.25,
+        shape: { kind: "rect", range: 8.0, width: 2.2 },
+        pull: 16, stun: 0.8, poise: 22, knock: 0,
+        color: 0xffc95a, accent: 0xfff1c2, style: "claw", anim: "cast",
+      },
+      {
+        id: "xuanying", name: "旋鹰掠地", kind: "active",
+        desc: "贴地旋爪一圈，倍率 1.6，叠加 2 层流血。",
+        cd: 6, qi: 18, pattern: "strike", mult: 1.6,
+        shape: { kind: "circle", range: 3.2 },
+        knock: 6, poise: 18, bleed: 2, color: 0xffb84a, accent: 0xffe9a8,
+        style: "claw", anim: "swipe",
+      },
+      {
+        id: "tiezhi", name: "铁指穿心", kind: "active",
+        desc: "重爪直取要害，倍率 2.2，破甲，对流血目标 +30%。",
+        cd: 8, qi: 24, pattern: "strike", mult: 2.2,
+        shape: { kind: "sector", range: 3.0, arc: 1.0 },
+        knock: 7, poise: 40, armorBreak: 6, bonusVsBleed: 1.3,
+        color: 0xffc04a, accent: 0xfff1c2, style: "claw", anim: "thrust",
+      },
+      {
+        id: "xueying", name: "血鹰夺魄", kind: "ultimate",
+        desc: "三记血爪连撕，每段倍率 1.1（总 3.3），叠加流血并末段击飞 1.2 秒。",
+        cd: 17, qi: 42, pattern: "strike", mult: 1.1, hits: 3, interval: 0.13,
+        shape: { kind: "sector", range: 4.6, arc: 2.2 },
+        knock: 8, poise: 34, bleed: 2, knockup: 9.6, endControl: true,
+        shake: 0.55, hitstop: 0.05, color: 0xffb03a, accent: 0xfff6d6,
+        style: "claw", anim: "swipe", banner: "血 鹰 夺 魄",
+      },
+    ],
+  },
+
+  /* =====================================================================
+   *  君子堂
+   * ===================================================================== */
+  {
+    id: "junzitang_luoyingfeihua",
+    schoolId: "junzitang",
+    name: "落英飞花剑",
+    tier: "advanced",
+    requiredWeaponTypes: ["sword"],
+    motto: "落英缤纷，剑意飞花",
+    style: "petal",
+    color: 0xff9ec4,
+    hint: "拜入君子堂修习",
+    skills: [
+      {
+        id: "luoying", name: "落英三叠", kind: "basic",
+        desc: "轻灵三连剑斩，总倍率 1.2。",
+        cd: 0.55, qi: 0, pattern: "strike", mult: 0.4, hits: 3, interval: 0.08,
+        shape: { kind: "sector", range: 3.2, arc: 1.5 },
+        knock: 2, poise: 5, color: 0xff9ec4, accent: 0xd8ffc8,
+        style: "petal", anim: "slash",
+      },
+      {
+        id: "feihua", name: "飞花逐月", kind: "active",
+        desc: "踏花前冲一刺，倍率 1.5，迟缓 1.5 秒。",
+        cd: 4, qi: 12, pattern: "dash", mult: 1.5,
+        shape: { kind: "rect", range: 4.4, width: 0.75 },
+        dash: 3.4, dashDur: 0.12, dashMode: "forward", hitAt: "path",
+        knock: 4, poise: 16, slow: 1.5, color: 0xff8fb8, accent: 0xffe4ee,
+        style: "petal", anim: "thrust",
+      },
+      {
+        id: "huajian", name: "花间独舞", kind: "active",
+        desc: "旋身一剑扫开周身，倍率 1.6，迟缓 1 秒。",
+        cd: 5, qi: 15, pattern: "strike", mult: 1.6,
+        shape: { kind: "circle", range: 3.3 },
+        knock: 7, poise: 16, slow: 1.0, color: 0xff9ec4, accent: 0xffe4ee,
+        style: "petal", anim: "swipe",
+      },
+      {
+        id: "luohong", name: "落红护体", kind: "active",
+        desc: "飞花绕身 2.5 秒：减伤 35%，回复 8% 气血，震开近身敌人。",
+        cd: 12, qi: 22, pattern: "buff", mult: 0,
+        shape: { kind: "circle", range: 3.0 },
+        guard: { dur: 2.5, dr: 0.35 }, healPct: 0.08, shove: 10,
+        color: 0xffb0d0, accent: 0xe8ffd8, style: "petal", anim: "cast",
+      },
+      {
+        id: "mantianhuayu", name: "漫天飞花", kind: "active",
+        desc: "剑风卷起花雨 1.9 秒，五段伤害（每段 0.52），附迟缓 1 秒。",
+        cd: 8, qi: 24, pattern: "field", mult: 0.52, hits: 5, interval: 0.38,
+        shape: { kind: "circle", range: 4.0 },
+        knock: 2, poise: 6, slow: 1.0, color: 0xff9ec4, accent: 0xd8ffc8,
+        style: "petal", anim: "cast",
+      },
+      {
+        id: "yijianfeixian", name: "一剑飞仙", kind: "ultimate",
+        desc: "飞花凝成一道月牙剑气，倍率 2.7，迟缓 2 秒并破甲。",
+        cd: 15, qi: 36, pattern: "wave", mult: 2.7, travel: 15,
+        shape: { kind: "circle", range: 2.3 },
+        knock: 9, poise: 50, slow: 2.0, armorBreak: 6, forceCrit: true,
+        shake: 0.5, hitstop: 0.05, color: 0xff8fb8, accent: 0xf0ffd8,
+        style: "petal", anim: "swipe", banner: "一 剑 飞 仙",
+      },
+    ],
+  },
+
+  /* =====================================================================
+   *  极乐谷
+   * ===================================================================== */
+  {
+    id: "jilegu_zhuifengdao",
+    schoolId: "jilegu",
+    name: "追风刀",
+    tier: "advanced",
+    requiredWeaponTypes: ["katana"],
+    motto: "刀快如风，血不归鞘",
+    style: "blade",
+    color: 0xff6a4a,
+    hint: "拜入极乐谷修习",
+    skills: [
+      {
+        id: "zhuifeng", name: "追风三刀", kind: "basic",
+        desc: "疾风三连斩，总倍率 1.14。",
+        cd: 0.5, qi: 0, pattern: "strike", mult: 0.38, hits: 3, interval: 0.07,
+        shape: { kind: "sector", range: 3.0, arc: 1.3 },
+        knock: 1, poise: 4, color: 0xff6a4a, accent: 0xffd6a0,
+        style: "blade", anim: "slash",
+      },
+      {
+        id: "jifeng", name: "疾风斩", kind: "active",
+        desc: "疾掠而过，倍率 1.5，附加流血。",
+        cd: 3.8, qi: 10, pattern: "dash", mult: 1.5,
+        shape: { kind: "rect", range: 4.8, width: 0.8 },
+        dash: 4.2, dashDur: 0.12, dashMode: "forward", hitAt: "path",
+        knock: 3, poise: 14, bleed: 1, color: 0xff5a3a, accent: 0xffd0a0,
+        style: "blade", anim: "thrust",
+      },
+      {
+        id: "xuanfeng", name: "旋风刀", kind: "active",
+        desc: "旋身横扫，倍率 1.6，击退周围敌人。",
+        cd: 5, qi: 14, pattern: "strike", mult: 1.6,
+        shape: { kind: "circle", range: 3.2 },
+        knock: 7, poise: 16, color: 0xff6a4a, accent: 0xffd6a0,
+        style: "blade", anim: "swipe",
+      },
+      {
+        id: "pofeng", name: "破风式", kind: "active",
+        desc: "蓄势重劈，倍率 1.9，附带破甲并高削韧。",
+        cd: 6.5, qi: 20, pattern: "strike", mult: 1.9,
+        shape: { kind: "sector", range: 3.8, arc: 1.8 },
+        knock: 8, poise: 36, armorBreak: 7, color: 0xff7a4a, accent: 0xffe0b0,
+        style: "blade", anim: "slash",
+      },
+      {
+        id: "xuefeng", name: "血风刀", kind: "active",
+        desc: "刀风绕身 1.44 秒，四段伤害（每段 0.6），每段叠流血。",
+        cd: 8, qi: 22, pattern: "field", mult: 0.6, hits: 4, interval: 0.36,
+        shape: { kind: "circle", range: 3.3 },
+        knock: 3, poise: 8, bleed: 1, color: 0xff5a4a, accent: 0xffc8a0,
+        style: "blade", anim: "swipe",
+      },
+      {
+        id: "zhuifengzhuyue", name: "追风逐月", kind: "ultimate",
+        desc: "连环四刀追魂，每段倍率 0.85（总 3.4），叠加流血并眩晕 1.2 秒。",
+        cd: 17, qi: 42, pattern: "strike", mult: 0.85, hits: 4, interval: 0.1,
+        shape: { kind: "sector", range: 4.6, arc: 2.2 },
+        knock: 8, poise: 30, bleed: 2, stun: 1.2, endControl: true,
+        shake: 0.55, hitstop: 0.05, color: 0xff4a3a, accent: 0xffe0c0,
+        style: "blade", anim: "slash", banner: "追 风 逐 月",
+      },
+    ],
+  },
+
+  /* =====================================================================
+   *  古谱武学（奇遇 / 首领残卷合成）
+   * ===================================================================== */
+  {
+    id: "ancient_xuezhai",
+    schoolId: "none",
+    name: "雪斋剑法",
+    tier: "ancient",
+    requiredWeaponTypes: ["sword"],
+    motto: "雪落寒斋，一剑清绝",
+    style: "ice",
+    color: 0xbfefff,
+    scrollNeed: 3,
+    hint: "集齐 3 张《雪斋剑法》残卷（野外奇遇 / 黑风寨主 / 枯荣禅师）",
+    skills: [
+      {
+        id: "xuezhao", name: "雪照寒梅", kind: "basic",
+        desc: "寒光双剑，总倍率 1.16。",
+        cd: 0.5, qi: 0, pattern: "strike", mult: 0.58, hits: 2, interval: 0.07,
+        shape: { kind: "sector", range: 3.2, arc: 1.4 },
+        knock: 2, poise: 6, color: 0xbfefff, accent: 0xffffff,
+        style: "ice", anim: "slash",
+      },
+      {
+        id: "taxue", name: "踏雪寻梅", kind: "active",
+        desc: "踏雪前刺，倍率 1.55，迟缓 2 秒。",
+        cd: 4, qi: 12, pattern: "dash", mult: 1.55,
+        shape: { kind: "rect", range: 4.4, width: 0.75 },
+        dash: 3.8, dashDur: 0.12, dashMode: "forward", hitAt: "path",
+        knock: 4, poise: 18, slow: 2.0, color: 0xb6ecff, accent: 0xffffff,
+        style: "ice", anim: "thrust",
+      },
+      {
+        id: "hanmei", name: "寒梅吐蕊", kind: "active",
+        desc: "剑气绽开，倍率 1.65，击飞 1.0 秒并迟缓 1.5 秒。",
+        cd: 5.5, qi: 16, pattern: "strike", mult: 1.65,
+        shape: { kind: "circle", range: 3.4 },
+        knock: 3, poise: 22, knockup: 8.4, slow: 1.5, color: 0xcdefff, accent: 0xffffff,
+        style: "ice", anim: "slash",
+      },
+      {
+        id: "bingfeng", name: "冰封三尺", kind: "active",
+        desc: "周身凝出冰霜剑域 1.8 秒，五段伤害（每段 0.5），迟缓 2.5 秒。",
+        cd: 8, qi: 24, pattern: "field", mult: 0.5, hits: 5, interval: 0.36,
+        shape: { kind: "circle", range: 3.9 },
+        knock: 2, poise: 6, slow: 2.5, color: 0x9fe6ff, accent: 0xffffff,
+        style: "ice", anim: "cast",
+      },
+      {
+        id: "guxue", name: "孤雪护心", kind: "active",
+        desc: "雪气护体 3 秒：减伤 35%，回复 10% 气血并净化异常。",
+        cd: 14, qi: 26, pattern: "buff", mult: 0,
+        shape: { kind: "circle", range: 2.6 },
+        guard: { dur: 3, dr: 0.35 }, healPct: 0.1, cleanse: true,
+        color: 0xcdf4ff, accent: 0xffffff, style: "ice", anim: "cast",
+      },
+      {
+        id: "xuehai", name: "雪海无涯", kind: "ultimate",
+        desc: "雪浪剑气横扫前方，倍率 2.8，眩晕 1.2 秒、迟缓 2.5 秒并破甲。",
+        cd: 16, qi: 40, pattern: "wave", mult: 2.8, travel: 16,
+        shape: { kind: "circle", range: 2.6 },
+        knock: 9, poise: 60, stun: 1.2, slow: 2.5, armorBreak: 7, forceCrit: true,
+        shake: 0.55, hitstop: 0.05, color: 0x9fe6ff, accent: 0xffffff,
+        style: "ice", anim: "swipe", banner: "雪 海 无 涯",
+      },
+    ],
+  },
+  {
+    id: "ancient_canhe",
+    schoolId: "none",
+    name: "参合指",
+    tier: "ancient",
+    requiredWeaponTypes: ["knuckles"],
+    motto: "一指点出，参合万象",
+    style: "claw",
+    color: 0xffd166,
+    scrollNeed: 3,
+    hint: "集齐 3 张《参合指》残卷（野外奇遇 / 黑风寨主 / 枯荣禅师）",
+    skills: [
+      {
+        id: "yizhi", name: "一指禅", kind: "basic",
+        desc: "双指连点，总倍率 1.16。",
+        cd: 0.55, qi: 0, pattern: "strike", mult: 0.58, hits: 2, interval: 0.08,
+        shape: { kind: "sector", range: 3.0, arc: 1.15 },
+        knock: 2, poise: 8, color: 0xffd166, accent: 0xfff6d6,
+        style: "claw", anim: "thrust",
+      },
+      {
+        id: "dianmai", name: "点脉截气", kind: "active",
+        desc: "一指点出，倍率 1.6，眩晕 0.8 秒并高削韧。",
+        cd: 4, qi: 12, pattern: "strike", mult: 1.6,
+        shape: { kind: "rect", range: 4.0, width: 0.55 },
+        knock: 3, poise: 34, stun: 0.8, color: 0xffd166, accent: 0xfff6d6,
+        style: "claw", anim: "thrust",
+      },
+      {
+        id: "canhezhi", name: "参合指劲", kind: "active",
+        desc: "隔空一指凝成气劲，倍率 1.8，破甲击退。",
+        cd: 5.5, qi: 16, pattern: "wave", mult: 1.8, travel: 14,
+        shape: { kind: "circle", range: 1.8 },
+        knock: 7, poise: 30, armorBreak: 6, color: 0xffcf5a, accent: 0xfff3cc,
+        style: "claw", anim: "swipe",
+      },
+      {
+        id: "qiguan", name: "气贯长虹", kind: "active",
+        desc: "气劲贯体震荡周身，倍率 1.8，击退敌人。",
+        cd: 6, qi: 18, pattern: "strike", mult: 1.8,
+        shape: { kind: "circle", range: 3.4 },
+        knock: 8, poise: 20, color: 0xffd166, accent: 0xfff6d6,
+        style: "claw", anim: "swipe",
+      },
+      {
+        id: "guixi", name: "龟息养气", kind: "active",
+        desc: "伏气养元 2.5 秒：回复 16% 气血，减伤 25%。",
+        cd: 14, qi: 24, pattern: "buff", mult: 0,
+        shape: { kind: "circle", range: 2.4 },
+        guard: { dur: 2.5, dr: 0.25 }, healPct: 0.16,
+        color: 0xffe08a, accent: 0xfff6d6, style: "claw", anim: "cast",
+      },
+      {
+        id: "wanzhi", name: "万指朝宗", kind: "ultimate",
+        desc: "五道指劲齐发，每段倍率 0.68（总 3.4），末段眩晕 1.6 秒并破甲。",
+        cd: 18, qi: 44, pattern: "strike", mult: 0.68, hits: 5, interval: 0.08,
+        shape: { kind: "sector", range: 4.8, arc: 2.4 },
+        knock: 8, poise: 26, stun: 1.6, armorBreak: 8, endControl: true,
+        shake: 0.6, hitstop: 0.05, color: 0xffd166, accent: 0xfff6d6,
+        style: "claw", anim: "thrust", banner: "万 指 朝 宗",
+      },
+    ],
+  },
+];
+
+/* =====================================================================
+ *  预留套路：结构已录入、招式待后续批次实装
+ * ===================================================================== */
+const RESERVED_ARTS: ArtDef[] = [
+  {
+    id: "shaolin_taizuchangquan", schoolId: "shaolin", name: "太祖长拳", tier: "advanced",
+    requiredWeaponTypes: ["knuckles"], motto: "百拳之祖，堂皇正大", style: "claw", color: 0xffd166,
+    playable: false, hint: "少林代表拳法 · 招式将在后续批次开放（可先修《韦陀棍法》）", skills: [],
+  },
+  {
+    id: "emei_jindingmianzhang", schoolId: "emei", name: "金顶绵掌", tier: "advanced",
+    requiredWeaponTypes: ["knuckles"], motto: "绵绵不绝，暗劲透骨", style: "lotus", color: 0xffb347,
+    playable: false, hint: "峨眉代表掌法 · 招式将在后续批次开放（可先修《离别刺》）", skills: [],
+  },
+  {
+    id: "gaibang_kusangbang", schoolId: "gaibang", name: "哭丧棒", tier: "advanced",
+    requiredWeaponTypes: ["spear"], motto: "棒起哭丧，招式诡奇", style: "bamboo", color: 0x6ee08a,
+    playable: false, hint: "丐帮代表棒法 · 招式将在后续批次开放（可先修《莲花掌》）", skills: [],
+  },
+  {
+    id: "tangmen_jinsheci", schoolId: "tangmen", name: "金蛇刺", tier: "supreme",
+    requiredWeaponTypes: ["dagger"], motto: "金蛇吐信，见血无痕", style: "dagger", color: 0xffd166,
+    playable: false, hint: "唐门镇派武学 · 声望达标后开放（后续批次实装）", skills: [],
+  },
+  {
+    id: "jinyiwei_zhuihunzhua", schoolId: "jinyiwei", name: "追魂爪", tier: "supreme",
+    requiredWeaponTypes: ["claw"], motto: "追魂夺命，爪不留人", style: "claw", color: 0xff7a4a,
+    playable: false, hint: "锦衣卫镇派武学 · 声望达标后开放（后续批次实装）", skills: [],
+  },
+  {
+    id: "junzitang_xiaoyaotui", schoolId: "junzitang", name: "逍遥腿法", tier: "supreme",
+    requiredWeaponTypes: ["knuckles"], motto: "御风逍遥，腿扫落叶", style: "petal", color: 0xd8ffc8,
+    playable: false, hint: "君子堂镇派武学 · 声望达标后开放（后续批次实装）", skills: [],
+  },
+  {
+    id: "jilegu_duoming13", schoolId: "jilegu", name: "夺命十三剑", tier: "supreme",
+    requiredWeaponTypes: ["sword"], motto: "十三剑出，夺命无悔", style: "blade", color: 0xff4a3a,
+    playable: false, hint: "极乐谷镇派武学 · 声望达标后开放（后续批次实装）", skills: [],
+  },
+];
+
+export const ARTS: ArtDef[] = [...LEGACY_ARTS, ...NEW_ARTS, ...RESERVED_ARTS];
+
+export const ART_BY_ID: Record<string, MartialArtSet> = Object.fromEntries(ARTS.map((a) => [a.id, a]));
 
 export const ALL_ART_IDS: ArtId[] = ARTS.map((a) => a.id);
 
-export const SCHOOL_NAME: Record<SchoolId, string> = {
+/** 已实装可战斗招式的套路 */
+export const PLAYABLE_ART_IDS: ArtId[] = ARTS.filter((a) => a.playable !== false && a.skills.length > 0).map((a) => a.id);
+
+/** 散人入门套路（适配所有兵器，旧档兜底） */
+export const ENTRY_ART_ID: ArtId = "jianghu_cuqian";
+
+/** 八大门派（散人 none 不在其列） */
+export const SCHOOL_IDS: SchoolId[] = ["wudang", "shaolin", "emei", "gaibang", "tangmen", "jinyiwei", "junzitang", "jilegu"];
+
+export const SCHOOLS: SchoolDef[] = [
+  {
+    id: "wudang", name: "武当", motto: "以柔克刚，后发先至", color: 0x7fe3ff,
+    starterArtIds: ["wudang_taijijian"], supremeArtId: "wudang_taijiquan", repThreshold: 100,
+  },
+  {
+    id: "shaolin", name: "少林", motto: "刚猛沉雄，一力降十会", color: 0xffd166,
+    starterArtIds: ["shaolin_weituogun"], supremeArtId: "shaolin_longzhua", repThreshold: 100,
+    reservedArtIds: ["shaolin_taizuchangquan"],
+  },
+  {
+    id: "emei", name: "峨眉", motto: "轻灵迅捷，剑出如鸿", color: 0x9fe6ff,
+    starterArtIds: ["emei_libieci"], supremeArtId: "emei_yunvjian", repThreshold: 100,
+    reservedArtIds: ["emei_jindingmianzhang"],
+  },
+  {
+    id: "gaibang", name: "丐帮", motto: "刚柔并济，棒扫群雄", color: 0x6ee08a,
+    starterArtIds: ["gaibang_lianhuazhang"], supremeArtId: "gaibang_dagoubang", repThreshold: 100,
+    reservedArtIds: ["gaibang_kusangbang"],
+  },
+  {
+    id: "tangmen", name: "唐门", motto: "暗器无形，见血封喉", color: 0x9a7ad8,
+    starterArtIds: ["tangmen_mihunbiao"], supremeArtId: "tangmen_jinsheci", repThreshold: 100,
+  },
+  {
+    id: "jinyiwei", name: "锦衣卫", motto: "鹰犬天下，诏狱森然", color: 0xffb84a,
+    starterArtIds: ["jinyiwei_yingzhuagong"], supremeArtId: "jinyiwei_zhuihunzhua", repThreshold: 100,
+  },
+  {
+    id: "junzitang", name: "君子堂", motto: "落英飞花，剑胆琴心", color: 0xff9ec4,
+    starterArtIds: ["junzitang_luoyingfeihua"], supremeArtId: "junzitang_xiaoyaotui", repThreshold: 100,
+  },
+  {
+    id: "jilegu", name: "极乐谷", motto: "刀出无回，极乐往生", color: 0xff6a4a,
+    starterArtIds: ["jilegu_zhuifengdao"], supremeArtId: "jilegu_duoming13", repThreshold: 100,
+  },
+];
+
+export const SCHOOL_BY_ID: Record<string, SchoolDef> = Object.fromEntries(SCHOOLS.map((x) => [x.id, x]));
+
+export const SCHOOL_NAME: Record<string, string> = {
+  none: "无门派",
   wudang: "武当派",
   shaolin: "少林派",
   emei: "峨眉派",
   gaibang: "丐帮",
+  tangmen: "唐门",
+  jinyiwei: "锦衣卫",
+  junzitang: "君子堂",
+  jilegu: "极乐谷",
 };
 
-export const TIER_NAME: Record<ArtDef["tier"], string> = {
+export const TIER_NAME: Record<ArtTier, string> = {
+  basic: "基础",
   advanced: "进阶",
-  ultimate: "镇派",
+  supreme: "镇派",
+  ancient: "古谱",
 };
+
+/** 古谱残卷：集齐后可习得的套路 */
+export interface ScrollArtDef {
+  artId: ArtId;
+  name: string;
+  need: number;
+  source: string;
+}
+
+export const SCROLL_ARTS: ScrollArtDef[] = [
+  { artId: "ancient_xuezhai", name: "雪斋剑法残卷", need: 3, source: "野外奇遇 / 黑风寨主 / 枯荣禅师" },
+  { artId: "ancient_canhe", name: "参合指残卷", need: 3, source: "野外奇遇 / 黑风寨主 / 枯荣禅师" },
+];
+
+export const SCROLL_BY_ART: Record<string, ScrollArtDef> = Object.fromEntries(SCROLL_ARTS.map((x) => [x.artId, x]));
 
 /** 某门派的套路 */
-export const artsOfSchool = (school: SchoolId): ArtDef[] => ARTS.filter((a) => a.school === school);
+export const artsOfSchool = (school: SchoolId): MartialArtSet[] => ARTS.filter((a) => a.schoolId === school);
 
-export const basicMove = (art: ArtDef): ArtMove => art.moves.find((m) => m.kind === "basic")!;
-export const ultimateMove = (art: ArtDef): ArtMove => art.moves.find((m) => m.kind === "ultimate")!;
-export const activeMoves = (art: ArtDef): ArtMove[] => art.moves.filter((m) => m.kind === "active");
+/** 某套路的全部技能（未实装返回空数组） */
+export const skillsOf = (art: MartialArtSet): MartialArtSkill[] => art.skills ?? [];
+
+export const basicMove = (art: MartialArtSet): MartialArtSkill =>
+  art.skills.find((m) => m.kind === "basic") ?? art.skills[0];
+export const ultimateMove = (art: MartialArtSet): MartialArtSkill =>
+  art.skills.find((m) => m.kind === "ultimate") ?? art.skills[art.skills.length - 1];
+export const activeMoves = (art: MartialArtSet): MartialArtSkill[] => art.skills.filter((m) => m.kind === "active");
 
 /** 招式唯一键（冷却表用） */
-export const moveKey = (art: ArtDef, move: ArtMove) => `${art.id}:${move.id}`;
+export const moveKey = (art: MartialArtSet, move: MartialArtSkill) => `${art.id}:${move.id}`;
 
 /**
  * 招式在武学栏里的按键：
  * basic → LMB，ultimate → RMB，中间招式按顺序 Q / E / G / X / Z / V
  */
-export function moveHotkey(art: ArtDef, move: ArtMove): string {
+export function moveHotkey(art: MartialArtSet, move: MartialArtSkill): string {
   if (move.kind === "basic") return "LMB";
   if (move.kind === "ultimate") return "RMB";
   const idx = activeMoves(art).findIndex((m) => m.id === move.id);
@@ -757,10 +1368,18 @@ export function moveHotkey(art: ArtDef, move: ArtMove): string {
 }
 
 /** 适用兵器名（界面展示用） */
-export const WEAPON_LABEL_TEXT: Partial<Record<WeaponId, string>> = {
+export const WEAPON_LABEL_TEXT: Record<WeaponId, string> = {
+  greatsword: "双手剑",
   sword: "单手剑",
-  knuckles: "指虎",
+  odachi: "双手刀",
+  katana: "单手刀",
   spear: "长枪",
+  bow: "长弓",
   claw: "飞爪",
+  shuriken: "飞镖",
+  knuckles: "指虎",
   dagger: "匕首",
 };
+
+export const weaponNames = (art: MartialArtSet): string =>
+  art.requiredWeaponTypes.map((w) => WEAPON_LABEL_TEXT[w] ?? w).join(" / ");

@@ -5,10 +5,13 @@ import {
 } from "../core/rpg";
 import { XINFA, XINFA_MAX, xinfaLevel } from "../core/xinfa";
 import {
-  ART_BY_ID, SCHOOLS, SCHOOL_NAME, TIER_NAME, WEAPON_LABEL_TEXT, activeMoves, artsOfSchool, moveHotkey,
-  type ArtId, type SchoolId,
+  ART_BY_ID, SCHOOLS, SCHOOL_NAME, TIER_NAME, artsOfSchool, moveHotkey, weaponNames,
+  type ArtId, type SchoolId, type MartialArtSet, type MartialArtSkill,
 } from "../core/SchoolsAndArtsConfig";
-import { equipArt } from "../core/arts";
+import { artForSlot, bindArtToSlot, boundArtId, type Slot } from "../core/arts";
+import {
+  BETRAY_COST, REP_BOUNTY, joinSchool, leaveSchool, schoolDef, addSchoolRep, scrollState,
+} from "../core/school";
 import { api } from "../core/api";
 import { WEAPONS, type WeaponId } from "../core/palette";
 import {
@@ -45,7 +48,10 @@ export class RPCPanels {
   private travelEl: HTMLElement;
   private mapEl: HTMLElement;
   private artsEl: HTMLElement;
-  private artsSchool: SchoolId = "wudang";
+  private schoolNameEl: HTMLElement;
+  private schoolRepText: HTMLElement;
+  private schoolRepFill: HTMLElement;
+  private artsSchool: SchoolId = "none";
   private shopKind: "peddler" | "doctor" = "peddler";
   private questBox: HTMLElement;
   private sceneName: HTMLElement;
@@ -76,6 +82,9 @@ export class RPCPanels {
     this.travelEl = $("travel-panel");
     this.mapEl = $("map-panel");
     this.artsEl = $("arts-panel");
+    this.schoolNameEl = $("school-name");
+    this.schoolRepText = $("school-rep-text");
+    this.schoolRepFill = $("school-rep-fill");
     this.questBox = $("quest-box");
     this.sceneName = $("scene-name");
     this.lvBadge = $("lv-badge");
@@ -99,7 +108,7 @@ export class RPCPanels {
   syncHud() {
     const s = rpgStore.getState();
     const q = currentQuest();
-    const key = `${s.level}|${s.exp}|${s.copper}|${s.stones}|${s.questIndex}|${s.questProgress}|${s.scene}|${q?.id}`;
+    const key = `${s.level}|${s.exp}|${s.copper}|${s.stones}|${s.questIndex}|${s.questProgress}|${s.scene}|${q?.id}|${s.schoolId}|${s.schoolReputation}`;
     if (key === this.lastHud) return;
     this.lastHud = key;
 
@@ -110,6 +119,16 @@ export class RPCPanels {
     this.copperText.textContent = `${s.copper}`;
     this.stoneText.textContent = `${s.stones}`;
     this.sceneName.textContent = sceneName(s.scene);
+
+    // 门派 / 声望条
+    const sc = schoolDef(s.schoolId);
+    if (this.schoolNameEl) {
+      this.schoolNameEl.textContent = sc ? `${sc.name}弟子` : "无门派 · 散人";
+      const need = sc?.repThreshold ?? 100;
+      const rep = s.schoolReputation ?? 0;
+      if (this.schoolRepText) this.schoolRepText.textContent = sc ? `声望 ${rep} / ${need}` : "未拜师";
+      if (this.schoolRepFill) this.schoolRepFill.style.transform = `scaleX(${sc ? Math.min(1, rep / need) : 0})`;
+    }
 
     if (q) {
       this.qTitle.textContent = `【${q.name}】`;
@@ -400,7 +419,7 @@ export class RPCPanels {
     }).join("");
 
     this.xinfaEl.innerHTML = `
-      <h2>武 学 心 法 <small>K 关闭</small></h2>
+      <h2>武 学 心 法 <small>T 关闭</small></h2>
       <div class="xinfa-head">
         <div class="ip">剩余悟性 <b>${s.insightPoints}</b> · 每级消耗 1 点</div>
         <div class="ip" style="opacity:.7">升级 +1 悟性 · 剑碑奇遇亦可参悟</div>
@@ -648,6 +667,14 @@ export class RPCPanels {
       btn.addEventListener("click", () => {
         const got = claimBounty(btn.dataset.claim!);
         if (!got) return;
+        const repRes = addSchoolRep(REP_BOUNTY);
+        if (repRes.unlocked) {
+          const art = ART_BY_ID[repRes.unlocked];
+          this.game.ui.banner(`声 望 达 标 · 领 悟《${art?.name ?? repRes.unlocked}》`, 2.2);
+          this.game.toast(`门派声望达标 · 习得镇派武学《${art?.name ?? repRes.unlocked}》`);
+        } else if (rpgStore.getState().schoolId !== "none") {
+          this.game.toast(`悬赏完成 · 门派声望 +${REP_BOUNTY}`);
+        }
         this.game.audio.metal();
         this.game.toast(`悬赏完成 · ${got.name}`);
         this.game.effects.spark(this.game.player.pos.clone().setY(1.2), 16, 0xffd166, 6, 0.9);
@@ -1035,66 +1062,113 @@ export class RPCPanels {
   /* ================= 武学套路 ================= */
   openArts(school?: SchoolId) {
     const s = rpgStore.getState();
-    const eq = s.equippedArt ? ART_BY_ID[s.equippedArt] : null;
-    this.artsSchool = school ?? eq?.school ?? this.artsSchool;
+    const slot = (this.game.player?.activeSlot ?? 0) as Slot;
+    const active = artForSlot(slot, this.game.weaponId);
+    const fallbackTab: SchoolId = s.schoolId !== "none" ? (s.schoolId as SchoolId) : (active?.schoolId ?? "none");
+    this.artsSchool = school ?? fallbackTab;
     this.renderArts();
     this.open(this.artsEl);
   }
 
-  renderArts() {
+  private artCardHtml(art: MartialArtSet, slot: Slot): string {
     const s = rpgStore.getState();
-    const weaponId = this.game.weaponId;
-    const weaponName = WEAPON_LABEL_TEXT[weaponId] ?? WEAPONS[weaponId].name;
-    const eq = s.equippedArt ? ART_BY_ID[s.equippedArt] : null;
-    const active = eq && eq.weapons.includes(weaponId) ? eq : null;
+    const learned = (s.learnedArts ?? []).includes(art.id);
+    const playable = art.playable !== false && art.skills.length > 0;
+    const curArt = artForSlot(slot, this.game.weaponId);
+    const isCurrent = curArt?.id === art.id;
+    const boundHere = boundArtId(slot) === art.id;
+    const otherHand = slot === 0 ? "副手" : "主手";
+    const hand = slot === 0 ? "主手" : "副手";
+    const tierName = TIER_NAME[art.tier] ?? art.tier;
 
-    const tabs = SCHOOLS.map((sc) => `
-      <button class="art-tab ${sc.id === this.artsSchool ? "on" : ""}" data-school="${sc.id}">
-        ${sc.name}<span>${sc.motto}</span>
-      </button>`).join("");
-
-    const cards = artsOfSchool(this.artsSchool).map((art) => {
-      const learned = (s.learnedArts ?? []).includes(art.id);
-      const equipped = s.equippedArt === art.id;
-      const usable = equipped && art.weapons.includes(weaponId);
-      const weaponText = art.weapons.map((w) => WEAPON_LABEL_TEXT[w] ?? WEAPONS[w].name).join(" / ");
-      const moves = art.moves.map((m) => {
-        const hk = moveHotkey(art, m);
-        const kindCls = m.kind === "ultimate" ? "ult" : m.kind === "basic" ? "basic" : "active";
-        const total = (m.hits ?? 1) > 1 ? ` ×${m.hits} 段` : "";
-        const head = m.mult > 0 ? `倍率 ${Number(m.mult.toFixed(2))}${total}` : "辅助";
-        return `<div class="art-move ${kindCls}">
-          <span class="mk">${hk}</span>
-          <span class="mn">${m.name}</span>
-          <span class="mc">${head} · 冷却 ${m.cd}s · 真气 ${m.qi}</span>
-          <span class="md">${m.desc}</span>
-        </div>`;
-      }).join("");
-
-      return `<div class="art-card ${equipped ? "equipped" : ""} ${usable ? "usable" : ""}">
-        <div class="art-top">
-          <div>
-            <div class="art-name">《${art.name}》<span class="tier ${art.tier}">${TIER_NAME[art.tier]}</span><span class="art-weapon">${weaponText}</span></div>
-            <div class="art-motto">${art.motto} · 共 ${art.moves.length} 招</div>
-          </div>
-          <button class="art-equip" data-art="${art.id}" ${learned ? "" : "disabled"}>${equipped ? "卸 下" : "启 用"}</button>
-        </div>
-        <div class="art-moves">${moves}</div>
+    const skills = art.skills.map((m) => {
+      const hk = moveHotkey(art, m);
+      const kindCls = m.kind === "ultimate" ? "ult" : m.kind === "basic" ? "basic" : "active";
+      const total = (m.hits ?? 1) > 1 ? ` ×${m.hits} 段` : "";
+      const head = m.mult > 0 ? `倍率 ${Number(m.mult.toFixed(2))}${total}` : "辅助";
+      return `<div class="art-move ${kindCls}">
+        <span class="mk">${hk}</span>
+        <span class="mn">${m.name}</span>
+        <span class="mc">${head} · 冷却 ${m.cd}s · 真气 ${m.qi}</span>
+        <span class="md">${m.desc}</span>
       </div>`;
     }).join("");
 
-    const status = active
-      ? `当前兵器：${weaponName} · 已生效 <b>《${active.name}》</b>`
-      : eq
-        ? `当前兵器：${weaponName} · 已启用《${eq.name}》，但兵器不符（需 ${eq.weapons.map((w) => WEAPON_LABEL_TEXT[w] ?? WEAPONS[w].name).join(" / ")}），暂用兵器本身武学`
-        : `当前兵器：${weaponName} · 未启用套路（使用兵器本身武学）`;
+    let stateTag = "";
+    if (playable) stateTag = learned ? `<span class="art-state on">已习得</span>` : `<span class="art-state">未习得</span>`;
+    else stateTag = `<span class="art-state lock">预留 · 后续批次实装</span>`;
+
+    let hint = "";
+    if (!playable) {
+      hint = art.hint ?? "招式将在后续批次实装";
+    } else if (!learned) {
+      if (art.tier === "ancient") {
+        const st = scrollState(art.id);
+        hint = `${art.hint ?? "集齐残卷可习得"}（残卷 ${st.count}/${st.need}）`;
+      } else {
+        hint = art.hint ?? "";
+      }
+    }
+
+    let actions = "";
+    if (playable && learned) {
+      actions = `<div class="art-btns">
+        <button class="art-equip ${isCurrent ? "on" : ""}" data-art="${art.id}" data-bind="cur">${isCurrent ? "当前生效中" : `设为当前${hand}`}</button>
+        <button class="art-mini ${boundHere && !isCurrent ? "on" : ""}" data-art="${art.id}" data-bind="other">绑到${otherHand}</button>
+      </div>`;
+    } else if (playable) {
+      actions = `<div class="art-btns"><span class="art-locked">未习得</span></div>`;
+    } else {
+      actions = `<div class="art-btns"><span class="art-locked">未开放</span></div>`;
+    }
+
+    return `<div class="art-card ${isCurrent ? "equipped usable" : ""} ${!playable ? "reserved" : ""}">
+      <div class="art-top">
+        <div>
+          <div class="art-name">《${art.name}》<span class="tier ${art.tier}">${tierName}</span><span class="art-weapon">${weaponNames(art)}</span>${stateTag}</div>
+          <div class="art-motto">${art.motto}${playable ? ` · 共 ${art.skills.length} 招` : ""}</div>
+          ${hint ? `<div class="art-hint">${hint}</div>` : ""}
+        </div>
+        ${actions}
+      </div>
+      ${playable ? `<div class="art-moves">${skills}</div>` : ""}
+    </div>`;
+  }
+
+  renderArts() {
+    const s = rpgStore.getState();
+    const slot = (this.game.player?.activeSlot ?? 0) as Slot;
+    const hand = slot === 0 ? "主手" : "副手";
+    const weaponId = this.game.weaponId;
+    const weaponKind = WEAPONS[weaponId]?.kind ?? "";
+    const curArt = artForSlot(slot, weaponId);
+    const sc = schoolDef(s.schoolId);
+
+    const tabs: { id: SchoolId; name: string; motto: string }[] = [
+      { id: "none", name: "散人", motto: "无门派 / 古谱" },
+      ...SCHOOLS.map((x) => ({ id: x.id as SchoolId, name: x.name, motto: x.motto })),
+    ];
+    const tabHtml = tabs.map((sc2) => `
+      <button class="art-tab ${sc2.id === this.artsSchool ? "on" : ""}" data-school="${sc2.id}">
+        ${sc2.name}<span>${sc2.motto}</span>
+      </button>`).join("");
+
+    const cards = artsOfSchool(this.artsSchool).map((art) => this.artCardHtml(art, slot)).join("");
+    const schoolMeta = schoolDef(this.artsSchool);
+    const schoolNote = schoolMeta
+      ? `${SCHOOL_NAME[schoolMeta.id]}：入门《${schoolMeta.starterArtIds.map((id) => ART_BY_ID[id]?.name).join("》《")}》；镇派《${ART_BY_ID[schoolMeta.supremeArtId ?? ""]?.name ?? "—"}》${ART_BY_ID[schoolMeta.supremeArtId ?? ""]?.playable === false ? "（预留）" : `（声望 ${schoolMeta.repThreshold} 解锁）`}。在青溪村 / 天工城寻门派接引人拜师或判师。`
+      : "散人无门无派，凭《江湖粗浅功》行走江湖；古谱武学需集齐残卷（野外奇遇 / 黑风寨主 / 枯荣禅师）。";
+
+    const status = `当前${hand}「${weaponKind}」· 生效 <b>《${curArt?.name ?? "无"}》</b>` +
+      (sc ? `　门派 <b>${sc.name}</b> · 声望 ${s.schoolReputation}/${sc.repThreshold}` : "　无门派散人");
 
     this.artsEl.innerHTML = `
-      <h2>武 学 套 路 <small>T 关闭 · 第一批 8 套已参悟</small></h2>
-      <div class="art-tabs">${tabs}</div>
+      <h2>武 学 套 路 <small>K 关闭 · 八大门派 / 散人 / 古谱</small></h2>
+      <div class="art-tabs">${tabHtml}</div>
       <div class="arts-status">${status}</div>
-      <div class="arts-list">${cards}</div>
-      <div class="hintline">LMB 基础招 · RMB 收尾/镇派大招 · Q / E / G / X / Z / V 依次为中间招式；重复点击可装备多套，按当前兵器切换生效</div>`;
+      <div class="arts-schoolnote">${schoolNote}</div>
+      <div class="arts-list">${cards || `<div class="art-empty">此门派暂无收录套路</div>`}</div>
+      <div class="hintline">LMB 基础招 · RMB 收尾/镇派大招 · Q / E / G / X / Z / V 为中间招式；主副手各绑一套，兵器不符时自动回落《江湖粗浅功》</div>`;
 
     this.artsEl.querySelectorAll<HTMLButtonElement>("[data-school]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1105,23 +1179,157 @@ export class RPCPanels {
     this.artsEl.querySelectorAll<HTMLButtonElement>("[data-art]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const id = btn.dataset.art as ArtId;
-        const cur = rpgStore.getState();
-        const next = cur.equippedArt === id ? null : id;
-        equipArt(next);
+        const targetSlot: Slot = btn.dataset.bind === "cur" ? slot : (slot === 0 ? 1 : 0);
+        const res = bindArtToSlot(targetSlot, id);
         const art = ART_BY_ID[id];
-        this.game.audio.pickup(next ? 3 : 1);
-        if (next) {
-          const ok = art.weapons.includes(this.game.weaponId);
-          this.game.toast(ok ? `已启用 《${art.name}》` : `已启用 《${art.name}》 · 需持 ${art.weapons.map((w) => WEAPON_LABEL_TEXT[w] ?? WEAPONS[w].name).join(" / ")} 生效`);
-          this.game.effects.ring(this.game.player.pos, 0.4, 2.4, art.color, 0.6);
-        } else {
-          this.game.toast(`已卸下《${art.name}》 · 改用兵器本身武学`);
+        if (!res.ok) {
+          this.closeAll();
+          this.dialogue("无法启用套路", res.reason ?? "当前兵器无法施展此套路", [
+            { label: "知道了", primary: true, onClick: () => this.openArts(this.artsSchool) },
+          ]);
+          return;
         }
+        this.game.audio.pickup(3);
+        this.game.toast(`已绑定${targetSlot === 0 ? "主手" : "副手"} · 《${art.name}》`);
+        this.game.effects.ring(this.game.player.pos, 0.4, 2.4, art.color, 0.6);
         this.renderArts();
         this.game.ui.syncArtBar?.();
         this.game.autosave();
       });
     });
+  }
+
+  /* ================= 门派接引人：拜师 / 判师 ================= */
+  talkRecruiter() {
+    const s = rpgStore.getState();
+    const cur = schoolDef(s.schoolId);
+    if (!cur) {
+      this.dialogue(
+        "门派接引人",
+        "江湖八大门派皆在此收徒。<br>拜入师门可习得本门代表武学、累积门派声望；声望达标后自动领悟镇派绝学。<br>少侠欲入何门？",
+        [
+          ...SCHOOLS.map((sc) => ({
+            label: `${sc.name} · ${sc.motto}`,
+            onClick: () => this.confirmJoin(sc.id),
+          })),
+          { label: "再考虑一下" },
+        ]
+      );
+      return;
+    }
+    const sup = cur.supremeArtId ? ART_BY_ID[cur.supremeArtId] : null;
+    this.dialogue(
+      "门派接引人",
+      `少侠现为 <b>${SCHOOL_NAME[cur.id]}</b> 弟子，门派声望 <b>${s.schoolReputation} / ${cur.repThreshold}</b>。<br>` +
+        (sup
+          ? (sup.playable === false
+              ? `镇派《${sup.name}》尚在整理，后续批次开放。`
+              : `声望达标可自动领悟镇派武学《${sup.name}》；完成江湖悬赏、击杀精英与首领均可累积声望。`)
+          : ""),
+      [
+        { label: "改投他派（判师）", primary: true, onClick: () => this.confirmBetray(true) },
+        { label: `判师归隐（${BETRAY_COST} 铜钱）`, onClick: () => this.confirmBetray(false) },
+        { label: "查看本门武学", onClick: () => { this.closeAll(); this.openArts(cur.id as SchoolId); } },
+        { label: "告辞" },
+      ]
+    );
+  }
+
+  private confirmJoin(schoolId: string) {
+    const def = schoolDef(schoolId);
+    if (!def) return;
+    const starter = def.starterArtIds
+      .map((id) => ART_BY_ID[id])
+      .filter(Boolean)
+      .map((a) => `《${a!.name}》（${weaponNames(a!)}）`)
+      .join("、");
+    const sup = def.supremeArtId ? ART_BY_ID[def.supremeArtId] : null;
+    this.dialogue(
+      `拜入 · ${def.name}`,
+      `${def.name}：${def.motto}。<br>入门武学：${starter}<br>` +
+        (sup ? `镇派武学：${sup.playable === false ? `《${sup.name}》（预留，后续开放）` : `《${sup.name}》（声望 ${def.repThreshold} 自动领悟）`}` : "") +
+        `<br>是否拜师？`,
+      [
+        {
+          label: `拜入${def.name}`,
+          primary: true,
+          onClick: () => {
+            const res = joinSchool(schoolId);
+            if (!res.ok) {
+              this.game.toast(res.reason ?? "拜师失败");
+              return;
+            }
+            const learnedIds = res.learned ?? [];
+            const names = learnedIds.map((id) => `《${ART_BY_ID[id]?.name ?? id}》`).join("、");
+            this.game.audio.pickup(4);
+            this.game.ui.banner(`拜 入 · ${def.name}`, 1.8);
+            this.game.effects.ring(this.game.player.pos, 0.5, 3.2, def.color, 0.9);
+            this.game.effects.spark(this.game.player.pos.clone().setY(1.3), 22, def.color, 7, 0.9, 1.3);
+            let extra = "";
+            if (learnedIds.length && !(res.bound ?? []).length) {
+              const need = weaponNames(ART_BY_ID[learnedIds[0]]);
+              extra = `（需持${need}施展，可在行囊换兵）`;
+            }
+            this.game.toast(`拜入${def.name} · 习得${names || "本门武学"}${extra}（按 K 查看套路）`);
+            this.game.ui.syncArtBar?.();
+            this.panelsSyncNow();
+          },
+        },
+        { label: "改日再来" },
+      ]
+    );
+  }
+
+  private confirmBetray(directSwitch: boolean) {
+    const s = rpgStore.getState();
+    const cur = schoolDef(s.schoolId);
+    if (!cur) return;
+    if (s.copper < BETRAY_COST) {
+      this.dialogue(
+        "门派接引人",
+        `判师需向师门缴纳 <b>${BETRAY_COST}</b> 铜钱安家费，少侠当前仅有 <b>${s.copper}</b> 铜钱。<br>去接几单悬赏再来吧。`,
+        [{ label: "知道了", primary: true }]
+      );
+      return;
+    }
+    const supreme = s.learnedArts.filter((id) => ART_BY_ID[id]?.tier === "supreme");
+    const supNames = supreme.map((id) => `《${ART_BY_ID[id]?.name ?? id}》`).join("、");
+    this.dialogue(
+      "判师",
+      `脱离 <b>${cur.name}</b> 需缴纳 <b>${BETRAY_COST}</b> 铜钱安家费：<br>` +
+        `· 门派声望清零；基础 / 进阶 / 古谱武学保留；<br>` +
+        `· 镇派武学将被师门收回${supNames ? `（${supNames}）` : ""}，重归师门或他派需重新累积声望。` +
+        (directSwitch ? "<br>判师后可直接改投他派。" : "") +
+        `<br>确认判师？`,
+      [
+        {
+          label: directSwitch ? "判师并改投他派" : "确认判师",
+          primary: true,
+          onClick: () => {
+            const res = leaveSchool();
+            if (!res.ok) {
+              this.game.toast(res.reason ?? "判师失败");
+              return;
+            }
+            const revoked = res.revoked.map((id) => `《${ART_BY_ID[id]?.name ?? id}》`).join("、");
+            this.game.audio.pickup(1);
+            this.game.toast(
+              `已判师脱离${cur.name}（-${res.cost} 铜钱）` + (revoked ? ` · 收回镇派${revoked}` : " · 已学武学保留")
+            );
+            this.game.ui.syncArtBar?.();
+            this.panelsSyncNow();
+            if (directSwitch) this.talkRecruiter();
+          },
+        },
+        { label: "再想想" },
+      ]
+    );
+  }
+
+  /** 声望/门派变化后强制刷新 HUD */
+  private panelsSyncNow() {
+    this.lastHud = "";
+    this.syncHud();
   }
 
   talkTempleGate() {

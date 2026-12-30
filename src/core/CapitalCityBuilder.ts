@@ -1010,6 +1010,15 @@ export function buildCapitalCity(root: G, col: CollisionWorld): CapitalOut {
     out.npcs.push(carter.rig);
     col.addCircle(sx - 0.6, sz + 4.0, 0.44);
     interact({ id: "carter", label: "驿站车夫 · 江湖舆图", kind: "portal", pos: new THREE.Vector3(sx - 0.6, 0, sz + 4.0), radius: 3.2, scenes: ["capital"] });
+
+    // 门派接引人（牌坊西侧，面对朱雀大街）
+    const recruiter = createNpc("recruiter");
+    recruiter.root.position.set(-4.8, 0, -52.2);
+    recruiter.root.rotation.y = Math.atan2(4.8, 52.2);
+    g.add(recruiter.root);
+    out.npcs.push(recruiter.rig);
+    col.addCircle(-4.8, -52.2, 0.42);
+    interact({ id: "recruiterCapital", label: "门派接引人 · 拜师 / 判师", kind: "npc", pos: new THREE.Vector3(-4.8, 0, -52.2), radius: 3.0, scenes: ["capital"] });
   }
 
   /* ---------- 14. 街景小品 ---------- */

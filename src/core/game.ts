@@ -20,7 +20,7 @@ import {
   type WeaponItem,
 } from "./items";
 import { WEAPONS, RARITY, type WeaponId, type Rarity } from "./palette";
-import { basicAttack, castUltimate, releaseArrow, swapWeapon } from "./skills";
+import { swapWeapon } from "./skills";
 import { castArtBasic, castArtSlot, castArtUltimate } from "./artSkills";
 import { resetArtCds, tickArts } from "./arts";
 import { createArrowGeometry, createShurikenGeometry, createClawHeadGeometry } from "./meshFactory";
@@ -37,6 +37,8 @@ import { RESONANCE, resonanceOf, type ResonanceDef } from "./resonance";
 import { tickBuffs } from "./buff";
 import { thunderCrit } from "./xinfa";
 import { api, ApiError } from "./api";
+import { addSchoolRep, tryScrollDrop } from "./school";
+import { ART_BY_ID } from "./SchoolsAndArtsConfig";
 
 /* ---------------- 输入辅助 ---------------- */
 /** 焦点在输入类元素上时，全局键位必须让行：否则验证码的 1/2、密码里的 b/f/c 会被 preventDefault 吞掉 */
@@ -287,15 +289,15 @@ export class Game {
         }
         if (k === "c") { this.panels.closeAll(); this.panels.openAttr(); return; }
         if (k === "k") {
-          const open = this.panels.isXinfaOpen();
-          this.panels.closeAll();
-          if (!open) this.panels.openXinfa();
-          return;
-        }
-        if (k === "t") {
           const open = this.panels.isArtsOpen();
           this.panels.closeAll();
           if (!open) this.panels.openArts();
+          return;
+        }
+        if (k === "t") {
+          const open = this.panels.isXinfaOpen();
+          this.panels.closeAll();
+          if (!open) this.panels.openXinfa();
           return;
         }
         return;
@@ -327,28 +329,20 @@ export class Game {
           this.combo.onSwap(this);
         }
       }
-      if (k === "j") {
-        if (this.weaponId === "bow") {
-          this.player.drawing = true;
-          this.player.drawT = 1;
-          releaseArrow(this);
-        } else this.tryBasic();
-      }
+      if (k === "j") this.tryBasic();
       // Q / G / X / Z / V：套路第 1、3、4、5、6 招
       if (k === "q") castArtSlot(this, 0);
       if (k === "g") castArtSlot(this, 2);
       if (k === "x") castArtSlot(this, 3);
       if (k === "z") castArtSlot(this, 4);
       if (k === "v") castArtSlot(this, 5);
-      // E：有套路时放套路第二招，没有套路时仍是兵器绝学
-      if (k === "e") {
-        if (!castArtSlot(this, 1)) castUltimate(this);
-      }
+      // E：套路第 2 招（无可用套路时也不会回落到兵器旧技能）
+      if (k === "e") castArtSlot(this, 1);
       if (k === "k") {
-        this.panels.openXinfa();
+        this.panels.openArts();
       }
       if (k === "t") {
-        this.panels.openArts();
+        this.panels.openXinfa();
       }
       if (k === "f4" && import.meta.env.DEV) {
         const it = this.rollItem(undefined, true, 3);
@@ -366,6 +360,11 @@ export class Game {
           this.snapCamera();
           this.toast(`调试 · 刷新点 ${q.kind} LV.${q.level}`);
         }
+      }
+      if (k === "0" && import.meta.env.DEV) {
+        // 调试：传送到门派接引人身旁
+        this.player.pos.set(4.6, 0, -4.6);
+        this.snapCamera();
       }
       if (k === "f6" && import.meta.env.DEV) { this.panels.talkElder(); }
       if (k === "f7" && import.meta.env.DEV) { this.panels.openForge(); }
@@ -457,12 +456,7 @@ export class Game {
         this.tryUltimate();
       } else if (e.button === 0) {
         this.leftDown = true;
-        if (this.weaponId === "bow") {
-          this.player.drawing = true;
-          this.player.drawT = 0;
-        } else {
-          this.tryBasic();
-        }
+        this.tryBasic();
       }
     });
 
@@ -470,20 +464,11 @@ export class Game {
       // 鼠标按下和松开已处理攻击；这里只接键盘或程序触发的点击。
       if (!this.started || this.paused || e.detail > 0) return;
       this.pointerDowns++;
-      if (this.weaponId === "bow") {
-        this.player.drawing = true;
-        this.player.drawT = 0.85;
-        releaseArrow(this);
-      } else {
-        this.tryBasic();
-      }
+      this.tryBasic();
     });
 
     window.addEventListener("mouseup", (e) => {
-      if (e.button === 0) {
-        this.leftDown = false;
-        if (this.player.drawing) releaseArrow(this);
-      }
+      if (e.button === 0) this.leftDown = false;
     });
 
     canvas.addEventListener("wheel", (e) => {
@@ -496,25 +481,16 @@ export class Game {
 
   private tryBasic() {
     if (this.basicCd > 0) return;
-    // 当前兵器有生效的武学套路时，普攻由套路的基础招接管
-    const artCd = castArtBasic(this);
-    if (artCd !== null) {
-      if (artCd <= 0) return;
-      this.attacks++;
-      this.basicCd = artCd / (1 + this.player.stats.haste);
-      return;
-    }
-    const def = WEAPONS[this.weaponId];
-    // 只有真正出手了才走冷却，避免「收招未结束」时点击被白白吞掉
-    if (!basicAttack(this)) return;
+    // 一切普攻都由当前兵器对应的武学套路基础招接管（无匹配套路时回落散人入门功法）
+    const cd = castArtBasic(this);
+    if (cd === null || cd <= 0) return;
     this.attacks++;
-    this.basicCd = def.interval / (1 + this.player.stats.haste);
+    this.basicCd = cd / (1 + this.player.stats.haste);
   }
 
-  /** 右键 / E：套路收尾大招优先，没有套路则放兵器绝学 */
+  /** 右键 / E：当前套路的收尾 · 镇派大招 */
   private tryUltimate() {
-    if (castArtUltimate(this)) return;
-    castUltimate(this);
+    castArtUltimate(this);
   }
 
   private moveVector() {
@@ -712,6 +688,8 @@ export class Game {
         case "arena": this.panels.talkArena(); break;
         case "carterVillage": this.panels.talkCarter(); break;
         case "groom": this.panels.talkCarter(); break;
+        case "recruiterVillage":
+        case "recruiterCapital": this.panels.talkRecruiter(); break;
         case "templeGate": this.panels.talkTempleGate(); break;
         case "toTemple": this.panels.confirmToTemple(); break;
         case "codex": this.panels.openCodex(); break;
@@ -873,8 +851,42 @@ export class Game {
       this.effects.ring(this.player.pos, 0.5, 4.2, 0xffd166, 0.9);
       this.effects.spark(this.player.pos.clone().setY(1.2), 26, 0xffd166, 7, 0.9, 1.4);
       this.screenShake(0.4);
-      this.toast("升级！属性点 +4 · 悟性 +1（C 属性 / K 心法）");
+      this.toast("升级！属性点 +4 · 悟性 +1（C 属性 / T 心法）");
       this.autosave();
+    }
+
+    // 门派声望与古谱残卷（木桩不计）
+    if (!e.dummy) {
+      const repGain = e.boss ? 30 : e.elite ? 8 : 1;
+      const repRes = addSchoolRep(repGain);
+      if (repRes.unlocked) {
+        const art = ART_BY_ID[repRes.unlocked];
+        this.ui.banner(`声 望 达 标 · 领 悟《${art?.name ?? repRes.unlocked}》`, 2.2);
+        this.toast(`门派声望达标 · 习得镇派武学《${art?.name ?? repRes.unlocked}》`);
+        this.audio.pickup(4);
+        this.effects.ring(this.player.pos, 0.5, 4.0, art?.color ?? 0xffd166, 0.9);
+        this.ui.syncArtBar?.();
+      }
+      const scrollChance = e.boss ? 0.55 : e.elite ? 0.15 : 0;
+      if (scrollChance > 0) {
+        const drop = tryScrollDrop(scrollChance);
+        if (drop) {
+          this.toast(drop.learned
+            ? `残卷集齐 · 参悟《${drop.artName}》（按 K 查看武学套路）`
+            : `获得 ${drop.name} ${drop.count}/${drop.need}`);
+          this.showDamage(
+            e.pos.clone().setY(3.0),
+            drop.learned ? `领悟《${drop.artName}》` : `${drop.name} ${drop.count}/${drop.need}`,
+            "exp"
+          );
+          this.effects.ring(e.pos, 0.4, 2.6, 0xffd166, 0.7);
+          this.audio.pickup(3);
+          if (drop.learned) {
+            this.ui.banner(`古 谱 现 世 · ${drop.artName}`, 2.0);
+            this.ui.syncArtBar?.();
+          }
+        }
+      }
     }
 
     const target: QuestTarget | null =
@@ -894,7 +906,7 @@ export class Game {
       rpgStore.setState({ insightPoints: rpgStore.getState().insightPoints + 1 });
       this.showDamage(e.pos.clone().setY(3.4), "+1 悟性", "exp");
       this.ui.banner("黑 风 已 定", 2.2);
-      this.toast("铁面判官伏诛 · 获得悟性丹（悟性 +1）· 按 K 修习心法");
+      this.toast("铁面判官伏诛 · 获得悟性丹（悟性 +1）· 按 T 修习心法");
       this.audio.pickup(4);
     } else {
       this.loot.rollDrops(e.pos.clone(), lvl, !!e.elite);
@@ -1210,19 +1222,9 @@ export class Game {
     const move = this.moveVector();
     const moving = move.lengthSq() > 0.01;
     // 长按续招与单击一样，姿势和命中计时从同一帧开始。
-    if (this.leftDown && this.weaponId !== "bow") this.tryBasic();
+    if (this.leftDown) this.tryBasic();
     this.player.update(dt, move, this.aimAngle, moving);
     this.player.rig.root.updateMatrixWorld(true);
-
-    if (this.player.drawing) {
-      this.player.drawT = Math.min(1, this.player.drawT + dt / 1.15);
-      this.player.anim = "shoot";
-      this.player.animT = 0.2;
-      if (Math.random() < dt * 20) {
-        const tip = this.handPos().addScaledVector(this.player.dir, 0.5);
-        this.effects.spark(tip, 1, 0xfff0cc, 2, 0.6);
-      }
-    }
 
     this.scheduler.update(dt);
     this.stunHalos.begin();
@@ -1334,7 +1336,7 @@ export class Game {
     if (this.chainSwing > 0) {
       const ang = this.time * 17;
       const st = p.stats;
-      const r = WEAPONS.claw.range * 1.2 * (1 + (st.area + st.range) * 0.6);
+      const r = 3.8 * 1.2 * (1 + (st.area + st.range) * 0.6);
       this.clawPos.set(
         p.pos.x + Math.sin(ang) * r,
         p.pos.y + 1.05,

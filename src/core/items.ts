@@ -248,7 +248,8 @@ export function itemDps(item: WeaponItem | null): number {
   const st = statsFromItem(item);
   const crit = itemCrit(item);
   const plus = 1 + (item.plus ?? 0) * 0.15;
-  return (def.dmg * plus * (1 + st.atkMul) * (1 + crit * (st.critDmg - 1))) / def.interval;
+  // 招式来自武学套路，DPS 仅按统一 0.5s 出手节奏做粗略对比
+  return (def.dmg * plus * (1 + st.atkMul) * (1 + crit * (st.critDmg - 1))) / 0.5;
 }
 
 export function makeStarterItems(): [WeaponItem, WeaponItem] {
@@ -261,7 +262,7 @@ export function makeStarterItems(): [WeaponItem, WeaponItem] {
   return [a, b];
 }
 
-/** 新角色附赠的五件练习兵器：对应第一批武学套路的适用兵器（单手剑 / 指虎 / 长枪 / 飞爪 / 匕首） */
+/** 新角色附赠的练习兵器：覆盖八大门派套路涉及的全部兵器类型，便于拜师后直接施展 */
 export function makePracticeItems(): WeaponItem[] {
   const named: [WeaponId, string][] = [
     ["sword", "青溪·铁剑"],
@@ -269,6 +270,8 @@ export function makePracticeItems(): WeaponItem[] {
     ["spear", "青溪·白蜡枪"],
     ["claw", "青溪·铁飞爪"],
     ["dagger", "青溪·短匕"],
+    ["katana", "青溪·柳叶刀"],
+    ["shuriken", "青溪·柳叶镖"],
   ];
   return named.map(([id, name]) => {
     const it = makeItem(id, 1, 1);

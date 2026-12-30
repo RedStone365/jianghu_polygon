@@ -53,32 +53,24 @@ export type WeaponId =
   | "knuckles"
   | "dagger";
 
+/**
+ * 武器定义：只保留基础攻击力（dmg）、武器类型（kind）、暴击倾向与外观色。
+ * 品质（rarity）、强化等级（plus）、随机词缀（affixes）在 WeaponItem 中；
+ * 所有招式来自武学套路（MartialArtSet），武器不再绑定任何技能。
+ */
 export interface WeaponDef {
   id: WeaponId;
   name: string;
+  /** 武器类型：单手剑 / 双手剑 / 单手刀 / 双手刀 / 长枪 / 长弓 / 飞爪 / 飞镖 / 指虎 / 匕首 */
   kind: string;
-  /** 基础伤害（单次） */
+  /** 基础攻击力 */
   dmg: number;
-  /** 普攻间隔（秒） */
-  interval: number;
-  /** 普攻射程 */
-  range: number;
-  /** 普攻张角（度，360 表示全周） */
-  arc: number;
   /** 兵器自带暴击率加成（快兵器 → 高暴击；重兵器 → 低暴击高单伤） */
   crit: number;
-  /** 绝学冷却 */
-  cd: number;
-  /** 真气消耗 */
-  qi: number;
   /** 兵器主色 */
   color: number;
   /** 主色高光 */
   accent: number;
-  desc: string;
-  basicName: string;
-  ultName: string;
-  ultDesc: string;
 }
 
 /**
@@ -89,66 +81,16 @@ export interface WeaponDef {
  * 基础暴击率 8%，暴击伤害 1.55x
  */
 export const WEAPONS: Record<WeaponId, WeaponDef> = {
-  greatsword: {
-    id: "greatsword", name: "玄铁重剑", kind: "双手剑", dmg: 46, interval: 0.86, range: 3.5, arc: 150,
-    crit: 0.04, cd: 9, qi: 30, color: 0x8f949c, accent: 0xb9c0c8,
-    desc: "重剑无锋，大巧不工", basicName: "重剑横扫", ultName: "泰山压顶",
-    ultDesc: "腾空跃向指定处，落地震荡 3.5 米并震飞敌人",
-  },
-  sword: {
-    id: "sword", name: "君子长剑", kind: "单手剑", dmg: 24, interval: 0.47, range: 2.9, arc: 110,
-    crit: 0.1, cd: 6, qi: 26, color: 0xc9ced8, accent: 0xf0f4fa,
-    desc: "君子藏器，剑气纵横", basicName: "连环三式", ultName: "万剑归宗",
-    ultDesc: "发出一道弯月剑气，穿透路径上所有敌人",
-  },
-  odachi: {
-    id: "odachi", name: "斩马长刀", kind: "双手刀", dmg: 42, interval: 0.78, range: 3.9, arc: 160,
-    crit: 0.04, cd: 8, qi: 30, color: 0xd8d2c4, accent: 0xff8f6a,
-    desc: "拔刀即分生死", basicName: "长刀劈斩", ultName: "居合·瞬步",
-    ultDesc: "收刀瞬移 6 米，胶囊轨迹内全体延迟爆发",
-  },
-  katana: {
-    id: "katana", name: "绣春短刀", kind: "单手刀", dmg: 17, interval: 0.3, range: 2.6, arc: 100,
-    crit: 0.22, cd: 5.5, qi: 24, color: 0xdfe3e8, accent: 0xffd28a,
-    desc: "疾风快刀，血不归鞘", basicName: "疾风快刀", ultName: "燕返·幻影",
-    ultDesc: "连闪五个敌人身后斩击，叠满流血",
-  },
-  spear: {
-    id: "spear", name: "霸王红缨枪", kind: "长枪", dmg: 25, interval: 0.6, range: 4.2, arc: 26,
-    crit: 0.06, cd: 7, qi: 28, color: 0x9b6b4a, accent: 0xd94b4b,
-    desc: "一寸长，一寸强", basicName: "中平枪法", ultName: "梨花暴雨",
-    ultDesc: "旋枪扫开周身敌人，再掷枪贯穿一线",
-  },
-  bow: {
-    id: "bow", name: "穿云猎弓", kind: "长弓", dmg: 22, interval: 0.55, range: 16, arc: 4,
-    crit: 0.08, cd: 7, qi: 30, color: 0x8c6a45, accent: 0x7fd6c0,
-    desc: "拉满即穿云", basicName: "蓄力箭", ultName: "漫天箭雨",
-    ultDesc: "指定区域降下三波箭雨，满蓄力附带穿透",
-  },
-  claw: {
-    id: "claw", name: "锁链血滴子", kind: "飞爪", dmg: 22, interval: 0.5, range: 3.8, arc: 360,
-    crit: 0.1, cd: 7.5, qi: 26, color: 0x6f6f78, accent: 0xc04851,
-    desc: "探囊取物，锁魂夺命", basicName: "甩爪横扫", ultName: "探囊取物",
-    ultDesc: "飞爪射出 9 米：拉近小敌，或飞索突进强敌",
-  },
-  shuriken: {
-    id: "shuriken", name: "暴雨梨花针", kind: "飞镖", dmg: 9, interval: 0.2, range: 14, arc: 8,
-    crit: 0.14, cd: 6, qi: 22, color: 0xbfc6cc, accent: 0x9fe8ff,
-    desc: "一镖未落，一镖又至", basicName: "连珠镖", ultName: "天女散花",
-    ultDesc: "飞镖命中后弹射追击，最多连续弹射四次",
-  },
-  knuckles: {
-    id: "knuckles", name: "裂石拳套", kind: "指虎", dmg: 14, interval: 0.24, range: 1.8, arc: 90,
-    crit: 0.28, cd: 6, qi: 24, color: 0x7a6a5a, accent: 0xe0b060,
-    desc: "崩山裂石，隔山打牛", basicName: "寸拳连打", ultName: "崩山劲",
-    ultDesc: "短距冲锋 3.5 米，内劲穿透目标身后扇形",
-  },
-  dagger: {
-    id: "dagger", name: "鱼肠双刺", kind: "匕首", dmg: 13, interval: 0.22, range: 2.0, arc: 80,
-    crit: 0.26, cd: 8, qi: 26, color: 0xa8b8c0, accent: 0xffd166,
-    desc: "图穷匕见，一击封喉", basicName: "双刺疾斩", ultName: "鬼魅身法",
-    ultDesc: "化墨隐遁三秒，下一击瞬身背刺必暴",
-  },
+  greatsword: { id: "greatsword", name: "玄铁重剑", kind: "双手剑", dmg: 46, crit: 0.04, color: 0x8f949c, accent: 0xb9c0c8 },
+  sword: { id: "sword", name: "君子长剑", kind: "单手剑", dmg: 24, crit: 0.1, color: 0xc9ced8, accent: 0xf0f4fa },
+  odachi: { id: "odachi", name: "斩马长刀", kind: "双手刀", dmg: 42, crit: 0.04, color: 0xd8d2c4, accent: 0xff8f6a },
+  katana: { id: "katana", name: "绣春短刀", kind: "单手刀", dmg: 17, crit: 0.22, color: 0xdfe3e8, accent: 0xffd28a },
+  spear: { id: "spear", name: "霸王红缨枪", kind: "长枪", dmg: 25, crit: 0.06, color: 0x9b6b4a, accent: 0xd94b4b },
+  bow: { id: "bow", name: "穿云猎弓", kind: "长弓", dmg: 22, crit: 0.08, color: 0x8c6a45, accent: 0x7fd6c0 },
+  claw: { id: "claw", name: "锁链血滴子", kind: "飞爪", dmg: 22, crit: 0.1, color: 0x6f6f78, accent: 0xc04851 },
+  shuriken: { id: "shuriken", name: "暴雨梨花针", kind: "飞镖", dmg: 9, crit: 0.14, color: 0xbfc6cc, accent: 0x9fe8ff },
+  knuckles: { id: "knuckles", name: "裂石拳套", kind: "指虎", dmg: 14, crit: 0.28, color: 0x7a6a5a, accent: 0xe0b060 },
+  dagger: { id: "dagger", name: "鱼肠双刺", kind: "匕首", dmg: 13, crit: 0.26, color: 0xa8b8c0, accent: 0xffd166 },
 };
 
 export const AFFIX_POOL: { key: string; name: string; fmt: (v: number) => string; roll: () => number; apply: string }[] = [

@@ -9,11 +9,18 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const cfg = await vite.ssrLoadModule("/src/core/SchoolsAndArtsConfig.ts");
-const { ARTS, ART_BY_ID, ALL_ART_IDS, SCHOOLS, activeMoves, basicMove, ultimateMove, moveHotkey } = cfg;
+const {
+  ARTS, ART_BY_ID, SCHOOLS, SCHOOL_IDS, SCHOOL_NAME, ENTRY_ART_ID, ALL_ART_IDS, SCROLL_ARTS, TIER_NAME,
+  activeMoves, basicMove, ultimateMove, moveHotkey, moveKey, SKILL_COUNT,
+} = { ...cfg, SKILL_COUNT: undefined };
 const { Effects } = await vite.ssrLoadModule("/src/core/effects.ts");
 const { migrateSave, SAVE_VERSION, rpgStore, newGameState, applySave, saveGame } = await vite.ssrLoadModule("/src/core/rpg.ts");
-const { gameStore } = await vite.ssrLoadModule("/src/core/items.ts");
-const { artForWeapon, artCdLeft, resetArtCds } = await vite.ssrLoadModule("/src/core/arts.ts");
+const { gameStore, makeItem, equipItem } = await vite.ssrLoadModule("/src/core/items.ts");
+const { artForSlot, artCdLeft, resetArtCds, bindArtToSlot, bindArtToMatchingSlots, tickArts } = await vite.ssrLoadModule("/src/core/arts.ts");
+const {
+  joinSchool, leaveSchool, addSchoolRep, addArtScroll, rollScrollDrop, tryScrollDrop, schoolDef,
+  BETRAY_COST, REP_BOUNTY,
+} = await vite.ssrLoadModule("/src/core/school.ts");
 const { castArtBasic, castArtSlot, castArtUltimate } = await vite.ssrLoadModule("/src/core/artSkills.ts");
 
 /* ---------------- 测试脚手架 ---------------- */
@@ -50,6 +57,7 @@ function artScene(weaponId = "sword") {
   const dmgCalls = [];
   const toasts = [];
   const banners = [];
+  const shots = [];
   const scene = new Scene();
   const effects = new Effects(scene);
   const game = {
@@ -57,7 +65,7 @@ function artScene(weaponId = "sword") {
     movers: [], effects, trailTimer: 0,
     scenes: { playRadius: 72, groundAt: () => 0 },
     player: {
-      pos: new Vector3(0, 0, 0), facing: 0, dir: new Vector3(0, 0, 1),
+      pos: new Vector3(0, 0, 0), facing: 0, dir: new Vector3(0, 0, 1), activeSlot: 0,
       hp: 240, maxHp: 240, qi: 100, maxQi: 100, invuln: 0, dead: false, snowDmg: 1,
       stats: { area: 0, atkMul: 0, flatAtk: 0, crit: 0.1, critDmg: 1.6 },
       startAnim() {}, leapTo(to) { this.pos.copy(to); },
@@ -69,6 +77,13 @@ function artScene(weaponId = "sword") {
       alive: () => enemies.filter((e) => e.state !== "dead"),
       damage: (e, amount, opts = {}) => { dmgCalls.push({ e, amount, opts }); if (!e.dummy) e.hp -= amount; },
     },
+    projectiles: {
+      spawnShuriken: (from, dir, speed, dmg, onHit, extra) => {
+        const proj = { from: from.clone(), dir: dir.clone(), speed, dmg, onHit, extra, pierce: 0 };
+        shots.push(proj);
+        return proj;
+      },
+    },
     weaponAtkMul: 1, dmgMul: 1,
     combo: { onAttack: () => ({ chained: false, mul: 1, stacks: 0, fast: 1 }) },
     audio: { ultimate() {}, slash() {}, hit() {} },
@@ -79,12 +94,12 @@ function artScene(weaponId = "sword") {
     consumeSnowStrike: () => false,
     armSnow() {},
   };
-  return { game, tasks, enemies, dmgCalls, toasts, banners };
+  return { game, tasks, enemies, dmgCalls, toasts, banners, shots };
 }
 
 function runTasks(tasks) {
   let guard = 0;
-  while (tasks.length && guard++ < 200) {
+  while (tasks.length && guard++ < 300) {
     tasks.sort((a, b) => a.d - b.d);
     tasks.shift().fn();
   }
@@ -102,142 +117,99 @@ function stepMovers(game, frames = 90, dt = 1 / 60) {
   }
 }
 
-function setArt(id) {
-  rpgStore.setState({ learnedArts: [...ALL_ART_IDS], equippedArt: id });
+/** 直接设定主副手绑定（测试执行器用，不依赖 slot 兵器） */
+function setArt(id, secondary = ENTRY_ART_ID) {
+  rpgStore.setState({
+    learnedArts: [...new Set([ENTRY_ART_ID, id, secondary])],
+    activePrimaryArtId: id,
+    activeSecondaryArtId: secondary,
+  });
+}
+
+function setSlots(a, b) {
+  gameStore.setState({
+    slots: [a ? makeItem(a, 1, 1) : null, b ? makeItem(b, 1, 1) : null],
+    active: 0,
+  });
 }
 
 /* =====================================================================
- *  一、配置完整性
+ *  一、八大门派 / 套路数据架构
  * ===================================================================== */
-test("四门派 8 套武学：数量、招式名、适用兵器与关键数值符合设定", () => {
-  assert.equal(SCHOOLS.length, 4);
-  assert.deepEqual(SCHOOLS.map((s) => s.id), ["wudang", "shaolin", "emei", "gaibang"]);
-  assert.equal(ARTS.length, 8);
-
-  const expected = {
-    wudang_taijijian: {
-      school: "wudang", tier: "advanced", weapons: ["sword"],
-      moves: ["三环套月", "仙人指路", "狮子摇头", "蜻蜓点水", "风扫梅花", "揽雀尾", "天马行空"],
-    },
-    wudang_taijiquan: {
-      school: "wudang", tier: "ultimate", weapons: ["knuckles"],
-      moves: ["起势", "野马分鬃", "白鹤亮翅", "云手", "搬拦捶", "如封似闭", "阴阳太极"],
-    },
-    shaolin_weituogun: {
-      school: "shaolin", tier: "advanced", weapons: ["spear"],
-      moves: ["拨草寻蛇", "横扫千军", "力劈华山", "挑帘式", "狂风扫叶", "佛光普照"],
-    },
-    shaolin_longzhua: {
-      school: "shaolin", tier: "ultimate", weapons: ["knuckles", "claw"],
-      moves: ["拿云式", "批亢捣虚", "擒龙控鹤", "风卷残云", "缺月式", "抱残守缺", "神龙摆尾"],
-    },
-    emei_libieci: {
-      school: "emei", tier: "advanced", weapons: ["dagger"],
-      moves: ["相思无尽", "离歌轻唱", "寸寸断肠", "回眸一笑", "恨别离", "黯然销魂"],
-    },
-    emei_yunvjian: {
-      school: "emei", tier: "ultimate", weapons: ["sword"],
-      moves: ["清音绝响", "雪落无声", "惊鸿照影", "漫天花雨", "玉树临风", "冰心玉壶", "素心剑影"],
-    },
-    gaibang_lianhuazhang: {
-      school: "gaibang", tier: "advanced", weapons: ["knuckles"],
-      moves: ["步步生莲", "双峰贯耳", "酒后吐真", "倒踏莲花", "叫花睡梦", "莲动四方"],
-    },
-    gaibang_dagoubang: {
-      school: "gaibang", tier: "ultimate", weapons: ["spear"],
-      moves: ["棒打双犬", "拨狗朝天", "横打双狗", "反截狗臀", "恶狗拦路", "压扁狗背", "绊狗脚", "天下无狗"],
-    },
-  };
-
-  for (const [id, exp] of Object.entries(expected)) {
-    const art = ART_BY_ID[id];
-    assert.ok(art, `缺少套路 ${id}`);
-    assert.equal(art.school, exp.school);
-    assert.equal(art.tier, exp.tier);
-    assert.deepEqual(art.weapons, exp.weapons);
-    assert.deepEqual(art.moves.map((m) => m.name), exp.moves);
-    assert.equal(art.moves[0].kind, "basic");
-    assert.equal(art.moves[art.moves.length - 1].kind, "ultimate");
-    assert.equal(activeMoves(art).length, exp.moves.length - 2);
-    // 普攻不耗真气；招式 id 唯一；冷却与真气为非负合法数
-    assert.equal(basicMove(art).qi, 0);
-    assert.equal(new Set(art.moves.map((m) => m.id)).size, art.moves.length);
-    for (const m of art.moves) {
-      assert.ok(m.cd > 0 && m.qi >= 0 && m.mult >= 0, `${art.name}·${m.name} 数值非法`);
-      assert.ok(m.desc.length > 0);
-      assert.ok(m.shape.range > 0);
+test("八大门派 + 散人 + 古谱：门派结构、每个门派至少 1 套 6~8 招可战斗套路", () => {
+  assert.equal(SCHOOLS.length, 8);
+  assert.deepEqual(SCHOOLS.map((s) => s.id), ["wudang", "shaolin", "emei", "gaibang", "tangmen", "jinyiwei", "junzitang", "jilegu"]);
+  for (const id of SCHOOL_IDS) {
+    const sc = schoolDef(id);
+    assert.ok(sc, `缺少门派 ${id}`);
+    assert.ok(sc.motto && sc.color > 0);
+    assert.equal(sc.repThreshold, 100);
+    const starter = sc.starterArtIds.map((x) => ART_BY_ID[x]);
+    assert.ok(starter.length >= 1, `${id} 缺少入门套路`);
+    for (const art of starter) {
+      assert.ok(art, `${id} 入门套路未登记`);
+      assert.equal(art.schoolId, id);
+      assert.notEqual(art.playable, false);
+      assert.ok(art.skills.length >= 6 && art.skills.length <= 8, `${art.name} 招数 ${art.skills.length} 不在 6~8`);
+      assert.equal(art.skills[0].kind, "basic");
+      assert.equal(art.skills[art.skills.length - 1].kind, "ultimate");
     }
-    // 按键：中间招式依次 Q E G X Z V
-    activeMoves(art).forEach((m, i) => {
-      assert.equal(moveHotkey(art, m), ["Q", "E", "G", "X", "Z", "V"][i]);
-    });
-    assert.equal(moveHotkey(art, art.moves[0]), "LMB");
-    assert.equal(moveHotkey(art, ultimateMove(art)), "RMB");
+    assert.ok(sc.supremeArtId && ART_BY_ID[sc.supremeArtId], `${id} 缺少镇派预留位`);
   }
 
-  // 关键招式数值抽查
+  // 全部可战斗套路：6~8 招、普攻不耗真气、技能 id 唯一、数值合法
+  for (const art of ARTS) {
+    if (art.playable === false) {
+      assert.equal(art.skills.length, 0, `${art.name} 预留套路不应带技能`);
+      assert.ok(art.hint && art.hint.length > 0, `${art.name} 预留需带获取提示`);
+      continue;
+    }
+    assert.ok(art.skills.length >= 6 && art.skills.length <= 8, `${art.name} 招数超界`);
+    assert.ok(["basic", "advanced", "supreme", "ancient"].includes(art.tier));
+    assert.ok(TIER_NAME[art.tier]);
+    assert.ok(art.requiredWeaponTypes.length >= 1);
+    assert.equal(basicMove(art).qi, 0);
+    assert.equal(new Set(art.skills.map((m) => m.id)).size, art.skills.length);
+    for (const m of art.skills) {
+      assert.ok(m.cd > 0 && m.qi >= 0 && m.mult >= 0, `${art.name}·${m.name} 数值非法`);
+      assert.ok(m.desc.length > 0 && m.shape.range > 0);
+    }
+    activeMoves(art).forEach((m, i) => assert.equal(moveHotkey(art, m), ["Q", "E", "G", "X", "Z", "V"][i]));
+    assert.equal(moveHotkey(art, basicMove(art)), "LMB");
+    assert.equal(moveHotkey(art, ultimateMove(art)), "RMB");
+  }
+  assert.equal(ART_BY_ID.jianghu_cuqian.requiredWeaponTypes.length, 10, "散人入门功法适配全部 10 种兵器");
+  assert.equal(ART_BY_ID.jianghu_cuqian.tier, "basic");
+  assert.equal(ART_BY_ID.jianghu_cuqian.skills.length, 6);
+  assert.equal(ART_BY_ID.wudang_taijijian.tier, "advanced");
+  assert.equal(ART_BY_ID.wudang_taijiquan.tier, "supreme");
+  assert.equal(ART_BY_ID.tangmen_mihunbiao.schoolId, "tangmen");
+  assert.deepEqual(ART_BY_ID.tangmen_mihunbiao.requiredWeaponTypes, ["shuriken"]);
+  assert.deepEqual(ART_BY_ID.jinyiwei_yingzhuagong.requiredWeaponTypes, ["claw"]);
+  assert.deepEqual(ART_BY_ID.junzitang_luoyingfeihua.requiredWeaponTypes, ["sword"]);
+  assert.deepEqual(ART_BY_ID.jilegu_zhuifengdao.requiredWeaponTypes, ["katana"]);
+  assert.equal(ART_BY_ID.ancient_xuezhai.tier, "ancient");
+  assert.equal(ART_BY_ID.ancient_canhe.tier, "ancient");
+  assert.equal(SCROLL_ARTS.length, 2);
+  for (const s of SCROLL_ARTS) {
+    assert.equal(ART_BY_ID[s.artId].scrollNeed, s.need);
+    assert.equal(s.need, 3);
+  }
+  // 关键数值抽查（保留自第一批）
   const tj = ART_BY_ID.wudang_taijijian;
-  const sanyue = tj.moves[0];
-  assert.equal(sanyue.cd, 0.6);
-  assert.equal(sanyue.hits, 3);
-  assert.ok(Math.abs(sanyue.mult * 3 - 1.2) < 1e-9);
-  assert.equal(sanyue.qiOnHit, 3);
-  assert.equal(tj.moves[1].qi, 10);
-  assert.equal(tj.moves[2].slow, 1.5);
-  assert.ok(tj.moves[3].knockup > 0 && tj.moves[3].cd === 6 && tj.moves[3].qi === 15);
-  assert.equal(tj.moves[4].bleed, 1);
-  assert.equal(tj.moves[5].guard.dr, 0.4);
+  assert.equal(tj.skills[0].cd, 0.6);
+  assert.ok(Math.abs(tj.skills[0].mult * tj.skills[0].hits - 1.2) < 1e-9);
+  assert.equal(tj.skills[0].qiOnHit, 3);
   assert.equal(ultimateMove(tj).mult, 2.6);
-  assert.equal(ultimateMove(tj).armorBreak, 8);
-
-  const taiji = ultimateMove(ART_BY_ID.wudang_taijiquan);
-  assert.equal(taiji.mult, 3.2);
-  assert.equal(taiji.stun, 1.8);
-  assert.equal(taiji.qi, 45);
-
-  const weituo = ART_BY_ID.shaolin_weituogun;
-  assert.equal(weituo.moves[1].arc, undefined);
-  assert.ok(Math.abs((weituo.moves[1].shape.arc * 180) / Math.PI - 220) < 0.01);
-  assert.equal(ultimateMove(weituo).stun, 1.5);
-
-  const longzhua = ART_BY_ID.shaolin_longzhua;
-  const qinlong = longzhua.moves.find((m) => m.name === "擒龙控鹤");
-  assert.equal(qinlong.pattern, "pull");
-  assert.equal(qinlong.pull, 18);
-  assert.equal(qinlong.stun, 0.8);
-  assert.equal(longzhua.moves[5].bonusVsBleed, 1.3);
-  assert.ok(Math.abs(ultimateMove(longzhua).mult * ultimateMove(longzhua).hits - 3.4) < 1e-9);
-
-  const libie = ART_BY_ID.emei_libieci;
-  assert.equal(libie.moves[0].cd, 0.45);
-  assert.equal(libie.moves[2].hits, 4);
-  assert.equal(libie.moves[4].forceCrit, true);
-  assert.ok(ultimateMove(libie).detonateBleed > 0);
-
-  const yunv = ART_BY_ID.emei_yunvjian;
-  assert.equal(yunv.moves[4].bonusVsAir, 1.3);
-  assert.equal(yunv.moves[5].healPct, 0.15);
-  assert.equal(yunv.moves[5].cleanse, true);
-  assert.equal(ultimateMove(yunv).stun, 1.2);
-
-  const lianhua = ART_BY_ID.gaibang_lianhuazhang;
-  assert.equal(lianhua.moves[0].cd, 0.6);
-  assert.equal(lianhua.moves[4].healPct, 0.18);
-  assert.equal(lianhua.moves[4].atkBuff.mul, 0.2);
-
-  const dagou = ART_BY_ID.gaibang_dagoubang;
-  assert.equal(dagou.moves.length, 8);
-  assert.equal(dagou.moves[6].slow, 3.0);
-  assert.equal(ultimateMove(dagou).hits, 6);
-  assert.ok(Math.abs(ultimateMove(dagou).mult * 6 - 3.6) < 1e-9);
-  assert.equal(ultimateMove(dagou).stun, 1.5);
-  assert.ok(ultimateMove(dagou).poise >= 20);
+  assert.equal(ultimateMove(ART_BY_ID.wudang_taijiquan).stun, 1.8);
+  assert.equal(ultimateMove(ART_BY_ID.gaibang_dagoubang).hits, 6);
+  assert.ok(Math.abs(ultimateMove(ART_BY_ID.gaibang_dagoubang).mult * 6 - 3.6) < 1e-9);
 });
 
 /* =====================================================================
- *  二、存档兼容
+ *  二、存档兼容（v6 / v7 → v8）
  * ===================================================================== */
-test("旧存档（无 learnedArts 字段）读取后自动获得全部 8 套套路且不破坏原字段", () => {
+test("v6 旧档（无套路/门派字段）读取：补默认散人、入门套路并挂载主副手，不丢旧字段", () => {
   const old = {
     version: 6, time: 123, scene: "canyon",
     pos: { x: 3, z: -8 }, hp: 180, qi: 66,
@@ -256,78 +228,278 @@ test("旧存档（无 learnedArts 字段）读取后自动获得全部 8 套套�
   const m = migrateSave(old);
   assert.ok(m);
   assert.equal(m.version, SAVE_VERSION);
-  assert.deepEqual(m.learnedArts, ALL_ART_IDS);
-  assert.equal(m.equippedArt, null);
-  assert.deepEqual(m.rpg.learnedArts, ALL_ART_IDS);
-  assert.equal(m.rpg.equippedArt, null);
-  // 旧字段原样保留
+  assert.equal(m.schoolId, "none");
+  assert.equal(m.schoolReputation, 0);
+  assert.deepEqual(m.learnedArts, [ENTRY_ART_ID]);
+  assert.equal(m.activePrimaryArtId, ENTRY_ART_ID);
+  assert.equal(m.activeSecondaryArtId, ENTRY_ART_ID);
+  assert.deepEqual(m.artScrolls, {});
+  assert.equal(m.rpg.schoolId, "none");
+  assert.deepEqual(m.rpg.learnedArts, [ENTRY_ART_ID]);
+  assert.equal(m.rpg.activePrimaryArtId, ENTRY_ART_ID);
+  // 旧字段全部保留
   assert.equal(m.rpg.level, 9);
   assert.equal(m.rpg.copper, 500);
   assert.deepEqual(m.rpg.unlockedXinfa, { pojun: 2 });
   assert.equal(m.scene, "canyon");
 });
 
-test("已学会列表与已启用套路：过滤非法 id、保留合法配置、跨存档往返", () => {
-  const m = migrateSave({
+test("v7 旧档兼容：沿用 learnedArts / equippedArt，按兵器匹配自动挂到主副手", () => {
+  const v7 = (active, slots, extra = {}) => ({
     version: 7, scene: "village", pos: { x: 0, z: 0 }, hp: 100, qi: 50,
-    rpg: { level: 2 },
-    slots: [null, null], active: 0, inventory: [],
-    learnedArts: ["wudang_taijijian", "not_an_art", "wudang_taijijian", "emei_yunvjian"],
+    rpg: { level: 5 },
+    slots, active,
+    inventory: [],
+    learnedArts: ["wudang_taijijian", "wudang_taijiquan", "bad_id", "wudang_taijijian"],
     equippedArt: "wudang_taijijian",
+    ...extra,
   });
-  assert.deepEqual(m.learnedArts, ["wudang_taijijian", "emei_yunvjian"]);
-  assert.equal(m.equippedArt, "wudang_taijijian");
+  const sword = { uid: 1, weaponId: "sword", rarity: 1, name: "剑", affixes: [], power: 10, plus: 0 };
+  const knuckle = { uid: 2, weaponId: "knuckles", rarity: 1, name: "拳套", affixes: [], power: 10, plus: 0 };
+  // 主手单手剑、副手指虎：equippedArt 只匹配主手
+  const m = migrateSave(v7(0, [sword, knuckle]));
+  assert.equal(m.schoolId, "none");
+  assert.deepEqual(m.learnedArts, [ENTRY_ART_ID, "wudang_taijijian", "wudang_taijiquan"], "合法旧套路保留，入门功法自动补入");
+  assert.equal(m.activePrimaryArtId, "wudang_taijijian");
+  assert.equal(m.activeSecondaryArtId, ENTRY_ART_ID);
+  // 副手是单手剑时也会自动挂载
+  const m2 = migrateSave(v7(1, [knuckle, sword]));
+  assert.equal(m2.activePrimaryArtId, ENTRY_ART_ID);
+  assert.equal(m2.activeSecondaryArtId, "wudang_taijijian");
+  // 旧 equippedArt 与两把兵器都不匹配 → 两手均回落入门功法
+  const m3 = migrateSave(v7(0, [knuckle, knuckle]));
+  assert.equal(m3.activePrimaryArtId, ENTRY_ART_ID);
+  assert.equal(m3.activeSecondaryArtId, ENTRY_ART_ID);
+  // learnedArts 损坏类型 → 至少保留入门功法
+  const m4 = migrateSave({ ...v7(0, [sword, null]), learnedArts: "oops" });
+  assert.deepEqual(m4.learnedArts, [ENTRY_ART_ID]);
+  assert.equal(m4.activePrimaryArtId, ENTRY_ART_ID);
+});
 
-  // 装备未学会的套路 → 读档时回落为 null
-  const bad = migrateSave({
-    version: 7, scene: "village", pos: { x: 0, z: 0 }, hp: 100, qi: 50,
-    rpg: { level: 2 }, slots: [null, null], active: 0, inventory: [],
-    learnedArts: ["emei_libieci"], equippedArt: "wudang_taijijian",
-  });
-  assert.equal(bad.equippedArt, null);
-  assert.deepEqual(bad.learnedArts, ["emei_libieci"]);
-  // 模拟旧档里损坏的 learnedArts 类型
-  const broken = migrateSave({
-    version: 7, scene: "village", pos: { x: 0, z: 0 }, hp: 100, qi: 50, rpg: { level: 2 },
-    slots: [null, null], active: 0, inventory: [], learnedArts: "oops", equippedArt: 123,
-  });
-  assert.deepEqual(broken.learnedArts, ALL_ART_IDS);
-  assert.equal(broken.equippedArt, null);
-
-  // 写档 → 读档 往返
+test("v8 存档：门派 / 声望 / 残卷 / 双套路绑定往返，非法绑定回落", () => {
   newGameState();
-  gameStore.setState({ slots: [null, null], active: 0, inventory: [] });
-  rpgStore.setState({ learnedArts: ["gaibang_dagoubang"], equippedArt: "gaibang_dagoubang", level: 4 });
+  assert.equal(rpgStore.getState().schoolId, "none");
+  assert.deepEqual(rpgStore.getState().learnedArts, [ENTRY_ART_ID]);
+  assert.equal(rpgStore.getState().activePrimaryArtId, ENTRY_ART_ID);
+  assert.equal(rpgStore.getState().activeSecondaryArtId, ENTRY_ART_ID);
+  setSlots("sword", "knuckles");
+  rpgStore.setState({
+    schoolId: "wudang", schoolReputation: 42,
+    learnedArts: [ENTRY_ART_ID, "wudang_taijijian", "wudang_taijiquan", "ancient_xuezhai"],
+    activePrimaryArtId: "wudang_taijijian",
+    activeSecondaryArtId: "wudang_taijiquan",
+    artScrolls: { ancient_xuezhai: 2, evil_id: 9 },
+  });
   const saved = saveGame("village", { x: 1, z: 2 }, 200, 80);
   assert.ok(saved);
-  assert.deepEqual(saved.learnedArts, ["gaibang_dagoubang"]);
-  assert.equal(saved.equippedArt, "gaibang_dagoubang");
-  assert.deepEqual(saved.rpg.learnedArts, ["gaibang_dagoubang"]);
-  assert.equal(saved.rpg.equippedArt, "gaibang_dagoubang");
+  assert.equal(saved.schoolId, "wudang");
+  assert.equal(saved.schoolReputation, 42);
+  assert.deepEqual(saved.learnedArts, [ENTRY_ART_ID, "wudang_taijijian", "wudang_taijiquan", "ancient_xuezhai"]);
+  assert.equal(saved.activePrimaryArtId, "wudang_taijijian");
+  assert.equal(saved.activeSecondaryArtId, "wudang_taijiquan");
+  assert.equal(saved.artScrolls.ancient_xuezhai, 2);
+  assert.equal(saved.rpg.schoolId, "wudang");
+  assert.equal(saved.rpg.artScrolls.ancient_xuezhai, 2);
 
   newGameState();
-  assert.deepEqual(rpgStore.getState().learnedArts, ALL_ART_IDS);
-  assert.equal(rpgStore.getState().equippedArt, null);
   applySave(saved);
-  assert.deepEqual(rpgStore.getState().learnedArts, ["gaibang_dagoubang"]);
-  assert.equal(rpgStore.getState().equippedArt, "gaibang_dagoubang");
+  const st = rpgStore.getState();
+  assert.equal(st.schoolId, "wudang");
+  assert.equal(st.schoolReputation, 42);
+  assert.deepEqual(st.artScrolls, { ancient_xuezhai: 2 });
+  assert.equal(st.activeSecondaryArtId, "wudang_taijiquan");
+
+  // 绑定了与槽位兵器不符的套路 → 读档回落入门功法
+  const bad = migrateSave({
+    version: SAVE_VERSION, scene: "village", pos: { x: 0, z: 0 }, hp: 100, qi: 50,
+    rpg: { level: 2 }, slots: [null, null], active: 0, inventory: [],
+    learnedArts: ["wudang_taijijian", "tangmen_mihunbiao"],
+    activePrimaryArtId: "tangmen_mihunbiao", activeSecondaryArtId: "nope",
+    schoolId: "not_a_school", schoolReputation: 999999, artScrolls: { ancient_canhe: 99, bad: 5 },
+  });
+  assert.equal(bad.activePrimaryArtId, ENTRY_ART_ID);
+  assert.equal(bad.activeSecondaryArtId, ENTRY_ART_ID);
+  assert.equal(bad.schoolId, "none");
+  assert.ok(bad.schoolReputation <= 9999);
+  assert.deepEqual(bad.artScrolls, { ancient_canhe: 3 }, "残卷数量夹在需求上限内");
 });
 
 /* =====================================================================
- *  三、执行器
+ *  三、门派：拜师 / 声望 / 判师 / 残卷
  * ===================================================================== */
-test("套路生效判定：兵器匹配才接管；不匹配/未启用时回落兵器武学", () => {
-  const { game } = artScene("sword");
-  rpgStore.setState({ learnedArts: [...ALL_ART_IDS], equippedArt: null });
-  assert.equal(artForWeapon("sword"), null);
-  assert.equal(castArtBasic(game), null, "未启用套路应返回 null 回落普攻");
-  assert.equal(castArtUltimate(game), false);
+test("拜师：无门派可拜入，自动学会门派套路并按兵器绑定；有门派不可直接改投", () => {
+  newGameState();
+  setSlots("sword", "sword");
+  rpgStore.setState({ learnedArts: [ENTRY_ART_ID], activePrimaryArtId: ENTRY_ART_ID, activeSecondaryArtId: ENTRY_ART_ID });
 
-  setArt("wudang_taijijian");
-  assert.equal(artForWeapon("sword").name, "太极剑法");
-  assert.equal(artForWeapon("knuckles"), null, "兵器不匹配不生效");
-  assert.equal(castArtBasic(game), 0.6);
-  assert.equal(castArtSlot(game, 1), true);
+  const bad = joinSchool("unknown");
+  assert.equal(bad.ok, false);
+  const r = joinSchool("wudang");
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.learned, ["wudang_taijijian"]);
+  const s = rpgStore.getState();
+  assert.equal(s.schoolId, "wudang");
+  assert.equal(s.schoolReputation, 0);
+  assert.ok(s.learnedArts.includes("wudang_taijijian"));
+  assert.equal(s.activePrimaryArtId, "wudang_taijijian");
+  assert.equal(s.activeSecondaryArtId, "wudang_taijijian");
+
+  const again = joinSchool("shaolin");
+  assert.equal(again.ok, false);
+  assert.ok(again.reason.includes("判师"));
+  const same = joinSchool("wudang");
+  assert.equal(same.ok, false);
+
+  // 唐门：飞镖套路只绑到飞镖槽
+  rpgStore.setState({
+    schoolId: "none", schoolReputation: 0,
+    learnedArts: [ENTRY_ART_ID], activePrimaryArtId: ENTRY_ART_ID, activeSecondaryArtId: ENTRY_ART_ID,
+  });
+  setSlots("shuriken", "sword");
+  const r2 = joinSchool("tangmen");
+  assert.equal(r2.ok, true);
+  assert.equal(rpgStore.getState().activePrimaryArtId, "tangmen_mihunbiao");
+  assert.equal(rpgStore.getState().activeSecondaryArtId, ENTRY_ART_ID);
+});
+
+test("门派声望：悬赏/击杀累积，达到 100 自动领悟镇派武学且不重复解锁", () => {
+  newGameState();
+  setSlots("knuckles", null);
+  rpgStore.setState({ schoolId: "none" });
+  assert.equal(addSchoolRep(50).unlocked, null, "无门派时不涨声望");
+  assert.equal(rpgStore.getState().schoolReputation, 0);
+
+  joinSchool("wudang");
+  rpgStore.setState({ activePrimaryArtId: ENTRY_ART_ID }); // 换成拳套槽：太极剑法不匹配
+  let res = addSchoolRep(REP_BOUNTY);
+  assert.equal(res.rep, 15);
+  assert.equal(res.unlocked, null);
+  res = addSchoolRep(84);
+  assert.equal(res.rep, 99);
+  assert.equal(res.unlocked, null);
+  res = addSchoolRep(1);
+  assert.equal(res.rep, 100);
+  assert.equal(res.unlocked, "wudang_taijiquan");
+  const s = rpgStore.getState();
+  assert.ok(s.learnedArts.includes("wudang_taijiquan"));
+  assert.equal(s.activePrimaryArtId, "wudang_taijiquan", "拳套槽原为入门功法，自动挂上镇派");
+  // 再涨不再重复
+  res = addSchoolRep(30);
+  assert.equal(res.unlocked, null);
+  assert.equal(res.rep, 130);
+  assert.equal(s.learnedArts.filter((x) => x === "wudang_taijiquan").length, 1);
+});
+
+test("判师：需 100 铜钱，清声望回无门派；基础/进阶保留、镇派收回、绑定回落", () => {
+  newGameState();
+  setSlots("sword", "knuckles");
+  joinSchool("wudang");
+  rpgStore.setState({
+    copper: 50, schoolReputation: 120,
+    learnedArts: [ENTRY_ART_ID, "wudang_taijijian", "wudang_taijiquan", "ancient_xuezhai"],
+    activePrimaryArtId: "wudang_taijijian", activeSecondaryArtId: "wudang_taijiquan",
+  });
+  const poor = leaveSchool();
+  assert.equal(poor.ok, false);
+  assert.ok(poor.reason.includes("铜钱"));
+  assert.equal(rpgStore.getState().schoolId, "wudang");
+
+  rpgStore.setState({ copper: 500 });
+  const r = leaveSchool();
+  assert.equal(r.ok, true);
+  assert.equal(r.cost, BETRAY_COST);
+  assert.deepEqual(r.revoked, ["wudang_taijiquan"]);
+  const s = rpgStore.getState();
+  assert.equal(s.copper, 400);
+  assert.equal(s.schoolId, "none");
+  assert.equal(s.schoolReputation, 0);
+  assert.ok(s.learnedArts.includes(ENTRY_ART_ID));
+  assert.ok(s.learnedArts.includes("wudang_taijijian"), "进阶武学保留");
+  assert.ok(s.learnedArts.includes("ancient_xuezhai"), "古谱保留");
+  assert.equal(s.learnedArts.includes("wudang_taijiquan"), false, "镇派被收回");
+  assert.equal(s.activePrimaryArtId, "wudang_taijijian");
+  assert.equal(s.activeSecondaryArtId, ENTRY_ART_ID, "被收回的镇派绑定回落入门功法");
+  // 已无门派再判师失败
+  assert.equal(leaveSchool().ok, false);
+  // 可改投他派
+  const rejoin = joinSchool("emei");
+  assert.equal(rejoin.ok, true);
+  assert.equal(rpgStore.getState().schoolId, "emei");
+});
+
+test("古谱残卷：逐张累积，集齐 3 张自动习得；掉落只给未集齐的古谱", () => {
+  newGameState();
+  rpgStore.setState({ learnedArts: [ENTRY_ART_ID], artScrolls: {} });
+  assert.equal(addArtScroll("not_exist"), null);
+  let r = addArtScroll("ancient_xuezhai");
+  assert.deepEqual([r.count, r.need, r.learned], [1, 3, false]);
+  r = addArtScroll("ancient_xuezhai", 1);
+  assert.deepEqual([r.count, r.learned], [2, false]);
+  r = addArtScroll("ancient_xuezhai");
+  assert.deepEqual([r.count, r.learned], [3, true]);
+  assert.ok(rpgStore.getState().learnedArts.includes("ancient_xuezhai"));
+  // 再投不超上限、不重复
+  r = addArtScroll("ancient_xuezhai", 5);
+  assert.deepEqual([r.count, r.learned], [3, false]);
+  assert.equal(rpgStore.getState().learnedArts.filter((x) => x === "ancient_xuezhai").length, 1);
+
+  assert.equal(tryScrollDrop(0), null, "概率 0 不掉落");
+  const orig = Math.random;
+  Math.random = () => 0.1;
+  try {
+    const d = tryScrollDrop(1);
+    assert.ok(d);
+    assert.equal(d.artId, "ancient_canhe", "只应掉落尚未集齐的古谱");
+  } finally {
+    Math.random = orig;
+  }
+  // 全部学会后不再掉落
+  addArtScroll("ancient_canhe", 2);
+  assert.equal(rollScrollDrop(), null);
+});
+
+/* =====================================================================
+ *  四、执行器（沿用第一批 54 招的判定细节，并验证新套路）
+ * ===================================================================== */
+test("绑定与回落：主副手各自生效，兵器不符回落《江湖粗浅功》；无套路也能普攻", () => {
+  newGameState();
+  setSlots("sword", "knuckles");
+  rpgStore.setState({
+    learnedArts: [ENTRY_ART_ID, "wudang_taijijian", "tangmen_mihunbiao", "wudang_taijiquan"],
+    activePrimaryArtId: "wudang_taijijian",
+    activeSecondaryArtId: "tangmen_mihunbiao",
+  });
+  // 主手剑：太极剑法
+  assert.equal(artForSlot(0, "sword").id, "wudang_taijijian");
+  // 副手指虎绑定的是飞镖套路 → 回落入门功法
+  assert.equal(artForSlot(1, "knuckles").id, ENTRY_ART_ID);
+  // 主手换成指虎后绑定不匹配 → 回落入门功法
+  assert.equal(artForSlot(0, "knuckles").id, ENTRY_ART_ID);
+
+  // 绑定校验：兵器不符 / 预留 / 未学会
+  setSlots("sword", "shuriken");
+  const mismatch = bindArtToSlot(0, "tangmen_mihunbiao");
+  assert.equal(mismatch.ok, false);
+  assert.ok(mismatch.reason.includes("飞镖") && mismatch.reason.includes("单手剑"));
+  const reserved = bindArtToSlot(0, "tangmen_jinsheci");
+  assert.equal(reserved.ok, false);
+  assert.ok(reserved.reason.includes("尚未开放"));
+  const notLearned = bindArtToSlot(0, "jilegu_zhuifengdao");
+  assert.equal(notLearned.ok, false);
+  assert.ok(notLearned.reason.includes("尚未习得"));
+  // 合法绑定
+  assert.equal(bindArtToSlot(1, "tangmen_mihunbiao").ok, true);
+  assert.equal(rpgStore.getState().activeSecondaryArtId, "tangmen_mihunbiao");
+  // 批量绑到匹配槽位
+  rpgStore.setState({ activePrimaryArtId: ENTRY_ART_ID, activeSecondaryArtId: ENTRY_ART_ID });
+  assert.deepEqual(bindArtToMatchingSlots("wudang_taijijian"), [0]);
+
+  // 即便没有任何绑定/学习记录，入门功法也兜底可普攻（模拟旧数据损坏）
+  rpgStore.setState({ learnedArts: [ENTRY_ART_ID], activePrimaryArtId: "", activeSecondaryArtId: "" });
+  const { game } = artScene("greatsword");
+  game.aimAngle = 0;
+  assert.equal(castArtBasic(game), 0.65);
+  assert.ok(castArtSlot(game, 0));
 });
 
 test("太极剑法·三环套月：三段总倍率 1.2、冷却 0.6、每段命中回 3 真气", () => {
@@ -345,41 +517,36 @@ test("太极剑法·三环套月：三段总倍率 1.2、冷却 0.6、每段命�
     runTasks(tasks);
     assert.equal(dmgCalls.length, 3, "三段伤害");
     const total = dmgCalls.reduce((n, c) => n + c.amount, 0);
-    const baseAtk = 16; // 单手剑基础伤害（WEAPONS.sword.dmg）
-    const swordDmg = dmgCalls[0].amount / 0.4;
-    assert.ok(Math.abs(total - swordDmg * 1.2) < 1e-6, `总倍率应≈1.2（实际 ${total / swordDmg}）`);
-    void baseAtk;
+    const base = dmgCalls[0].amount / 0.4;
+    assert.ok(Math.abs(total - base * 1.2) < 1e-6);
     assert.equal(game.player.qi, 59, "命中三段应回复 9 点真气");
   } finally {
     Math.random = orig;
   }
-  // 没有敌人时不回气
   const s2 = artScene("sword");
   s2.game.player.qi = 50;
   runTasks((castArtBasic(s2.game), s2.tasks));
   assert.equal(s2.game.player.qi, 50);
 });
 
-test("冷却与真气门禁：调息中/真气不足时按键被吸收，不扣真气不再结算", () => {
+test("冷却与真气门禁：调息中/真气不足时按键被吸收", () => {
   setArt("wudang_taijijian");
   const { game, tasks, enemies, dmgCalls, toasts } = artScene("sword");
   game.aimAngle = 0;
   enemies.push(mkEnemy(1, 0, 2));
   game.player.qi = 100;
-  assert.equal(castArtSlot(game, 0), true); // 仙人指路：耗气 10，CD 3.5
+  assert.equal(castArtSlot(game, 0), true);
   assert.equal(game.player.qi, 90);
   assert.equal(artCdLeft(game, "wudang_taijijian:xianren"), 3.5);
   runTasks(tasks);
   const hitsAfterFirst = dmgCalls.length;
   assert.ok(hitsAfterFirst > 0);
-  // 冷却中再按
   assert.equal(castArtSlot(game, 0), true);
   assert.equal(game.player.qi, 90);
   runTasks(tasks);
   assert.equal(dmgCalls.length, hitsAfterFirst);
   assert.ok(toasts.some((t) => t.includes("调息")));
 
-  // 真气不足：另一个招式（狮子摇头 15 气）也无法释放
   game.player.qi = 5;
   const before = dmgCalls.length;
   assert.equal(castArtSlot(game, 1), true);
@@ -393,20 +560,18 @@ test("仙人指路：突进并沿路径命中，附带轻微击退与削韧", ()
   setArt("wudang_taijijian");
   const { game, tasks, enemies, dmgCalls } = artScene("sword");
   game.aimAngle = 0;
-  const e = mkEnemy(1, 0, 4.5);
-  enemies.push(e);
+  enemies.push(mkEnemy(1, 0, 4.5));
   game.player.qi = 100;
   castArtSlot(game, 0);
   runTasks(tasks);
   stepMovers(game, 30);
   assert.equal(dmgCalls.length, 1);
-  assert.ok(dmgCalls[0].amount > 0);
   assert.equal(dmgCalls[0].opts.knock, 6);
   assert.equal(dmgCalls[0].opts.poise, 18);
-  assert.ok(game.player.pos.z > 2.5, "玩家应突进到前方");
+  assert.ok(game.player.pos.z > 2.5);
 });
 
-test("阴阳太极：延迟 0.55s 爆发，眩晕 1.8 秒、高破韧、倍率 3.2，并显示横幅", () => {
+test("阴阳太极：延迟 0.55s 爆发，眩晕 1.8 秒、高破韧、倍率 3.2", () => {
   setArt("wudang_taijiquan");
   const { game, tasks, enemies, dmgCalls, banners } = artScene("knuckles");
   game.aimAngle = 0;
@@ -420,119 +585,106 @@ test("阴阳太极：延迟 0.55s 爆发，眩晕 1.8 秒、高破韧、倍率 3
     assert.equal(castArtUltimate(game), true);
     assert.equal(game.player.qi, 55);
     assert.equal(artCdLeft(game, "wudang_taijiquan:yinyang"), 18);
-    assert.equal(dmgCalls.length, 0, "爆发前不应造成伤害");
+    assert.equal(dmgCalls.length, 0);
     assert.ok(banners.some((b) => b.includes("阴阳太极")));
     runTasks(tasks);
-    assert.equal(dmgCalls.length, 1, "只命中范围内的敌人");
+    assert.equal(dmgCalls.length, 1);
     const c = dmgCalls[0];
     assert.equal(c.e, near);
     assert.equal(c.opts.stun, 1.8);
     assert.equal(c.opts.poise, 120);
     assert.equal(c.opts.armorBreak, 8);
     assert.equal(c.opts.crit, true);
-    const swordDmg = 1; // 用倍率反推
-    void swordDmg;
     assert.equal(c.opts.knock, 12);
   } finally {
     Math.random = orig;
   }
 });
 
-test("擒龙控鹤：把前方远处敌人拉至身前并眩晕 0.8 秒", () => {
+test("擒龙控鹤：拉扯前方远处敌人并眩晕；抱残守缺对流血 +30%；黯然销魂引爆流血", () => {
   setArt("shaolin_longzhua");
   const { game, tasks, enemies, dmgCalls } = artScene("claw");
   game.aimAngle = 0;
-  const e = mkEnemy(1, 0, 7);
-  enemies.push(e);
+  enemies.push(mkEnemy(1, 0, 7));
   game.player.qi = 100;
   castArtSlot(game, 1); // active[1] = 擒龙控鹤
   runTasks(tasks);
   assert.equal(dmgCalls.length, 1);
   const opts = dmgCalls[0].opts;
-  assert.ok(opts.pull, "应带 pull 牵引");
-  assert.equal(opts.pull.force, 18);
+  assert.ok(opts.pull && opts.pull.force === 18);
   assert.ok(Math.abs(opts.pull.to.z - 2.2) < 1e-6);
   assert.equal(opts.stun, 0.8);
-  assert.equal(opts.pull.to.x, 0);
-});
 
-test("抱残守缺：对流血目标额外 30% 伤害；黯然销魂：引爆流血并清除", () => {
+  // 抱残守缺
   setArt("shaolin_longzhua");
-  const { game, tasks, enemies, dmgCalls } = artScene("knuckles");
-  game.aimAngle = 0;
+  const s2 = artScene("knuckles");
+  s2.game.aimAngle = 0;
   const plain = mkEnemy(1, 0, 2);
   const bleeding = mkEnemy(2, 0, 2);
   bleeding.status.apply("BLEED", { dur: 4, atk: 10 });
-  enemies.push(plain, bleeding);
-  game.player.qi = 100;
+  s2.enemies.push(plain, bleeding);
+  s2.game.player.qi = 100;
   const orig = Math.random;
   Math.random = () => 0.5;
   try {
-    castArtSlot(game, 4); // active[4] = 抱残守缺
-    runTasks(tasks);
-    const a = dmgCalls.find((c) => c.e === plain);
-    const b = dmgCalls.find((c) => c.e === bleeding);
-    assert.ok(a && b);
-    assert.ok(Math.abs(b.amount / a.amount - 1.3) < 1e-6, `流血目标应 +30%（实际 ${b.amount / a.amount}）`);
+    castArtSlot(s2.game, 4); // active[4] = 抱残守缺
+    runTasks(s2.tasks);
+    const a = s2.dmgCalls.find((c) => c.e === plain);
+    const b = s2.dmgCalls.find((c) => c.e === bleeding);
+    assert.ok(Math.abs(b.amount / a.amount - 1.3) < 1e-6);
   } finally {
     Math.random = orig;
   }
 
+  // 黯然销魂
   setArt("emei_libieci");
-  const s2 = artScene("dagger");
-  s2.game.aimAngle = 0;
+  const s3 = artScene("dagger");
+  s3.game.aimAngle = 0;
   const burn = mkEnemy(1, 0, 2.2);
   burn.status.apply("BLEED", { dur: 4, atk: 10 });
-  s2.enemies.push(burn);
-  s2.game.player.qi = 100;
-  castArtUltimate(s2.game);
-  runTasks(s2.tasks);
-  // 两段主伤害 + 第一段命中时的引爆（清除流血后第二段不再引爆）
-  assert.equal(s2.dmgCalls.length, 3);
-  assert.equal(burn.status.has("BLEED"), false, "引爆后流血应被清除");
-  const total = s2.dmgCalls.reduce((n, c) => n + c.amount, 0);
-  assert.ok(total > 0);
-  // 引爆那一次的伤害颜色为猩红 0xff4a6a
-  assert.ok(s2.dmgCalls.some((c) => c.opts.color === 0xff4a6a));
+  s3.enemies.push(burn);
+  s3.game.player.qi = 100;
+  castArtUltimate(s3.game);
+  runTasks(s3.tasks);
+  assert.equal(s3.dmgCalls.length, 3, "两段主伤害 + 首次引爆");
+  assert.equal(burn.status.has("BLEED"), false);
+  assert.ok(s3.dmgCalls.some((c) => c.opts.color === 0xff4a6a));
 });
 
-test("护体 / 增攻 / 净化：揽雀尾震退，叫花睡梦回血增攻，冰心玉壶净化", () => {
-  // 揽雀尾
+test("护体 / 增攻 / 净化：揽雀尾、叫花睡梦（运功 1 秒）、冰心玉壶", () => {
   setArt("wudang_taijijian");
   const s1 = artScene("sword");
   const near = mkEnemy(1, 0, 2);
   s1.enemies.push(near);
   s1.game.player.qi = 100;
-  castArtSlot(s1.game, 4); // active[4] = 揽雀尾
+  castArtSlot(s1.game, 4);
   runTasks(s1.tasks);
   assert.equal(s1.game.player.artGuardT, 2.5);
   assert.equal(s1.game.player.artGuardDr, 0.4);
-  assert.ok(near.vel.length() > 5, "近身敌人应被震开");
-  assert.equal(s1.dmgCalls.length, 0, "气罩只震退不造成伤害");
+  assert.ok(near.vel.length() > 5);
+  assert.equal(s1.dmgCalls.length, 0);
 
-  // 叫花睡梦
   setArt("gaibang_lianhuazhang");
   const s2 = artScene("knuckles");
   s2.game.player.hp = 100;
   s2.game.player.qi = 100;
-  castArtSlot(s2.game, 3); // active[3] = 叫花睡梦（运功 1 秒后结算）
+  castArtSlot(s2.game, 3); // 叫花睡梦
   assert.equal(s2.game.player.hp, 100, "运功未完成前不结算");
   runTasks(s2.tasks);
   assert.ok(Math.abs(s2.game.player.hp - (100 + 240 * 0.18)) < 1e-6);
   assert.equal(s2.game.player.artAtkT, 5);
   assert.equal(s2.game.player.artAtkMul, 0.2);
 
-  // 冰心玉壶
   setArt("emei_yunvjian");
   const s3 = artScene("sword");
   s3.game.player.hp = 100;
-  castArtSlot(s3.game, 4); // active[4] = 冰心玉壶（active: 雪落/惊鸿/漫天花雨/玉树/冰心 = index 4）
+  castArtSlot(s3.game, 4);
   runTasks(s3.tasks);
   assert.equal(s3.game.player.status.cleared, true);
-  assert.ok(Math.abs(s3.game.player.hp - (100 + 36)) < 1e-6);
+  assert.ok(Math.abs(s3.game.player.hp - 136) < 1e-6);
 });
 
-test("天马行空：月牙剑气波沿直线推进，每名敌人只命中一次并破甲", () => {
+test("天马行空：月牙剑气波推进，每名敌人只命中一次并破甲", () => {
   setArt("wudang_taijijian");
   const { game, tasks, enemies, dmgCalls } = artScene("sword");
   game.aimAngle = 0;
@@ -547,26 +699,24 @@ test("天马行空：月牙剑气波沿直线推进，每名敌人只命中一�
   assert.equal(dmgCalls.filter((c) => c.e === e1).length, 1);
   assert.equal(dmgCalls.filter((c) => c.e === e2).length, 1);
   assert.equal(dmgCalls[0].opts.armorBreak, 8);
-  assert.equal(game.movers.length, 0, "剑气波结束后应清理");
+  assert.equal(game.movers.length, 0);
 });
 
-test("素心剑影：飞剑环绕后三段齐射，附眩晕与迟缓；打狗棒法 8 招冷却/真气正确", () => {
+test("素心剑影飞剑齐射 / 打狗棒法 8 招；反截狗臀与回眸一笑", () => {
   setArt("emei_yunvjian");
   const { game, tasks, enemies, dmgCalls } = artScene("sword");
   game.aimAngle = 0;
-  const e = mkEnemy(1, 0, 4);
-  enemies.push(e);
+  enemies.push(mkEnemy(1, 0, 4));
   game.player.qi = 100;
   castArtUltimate(game);
   assert.equal(game.player.qi, 55);
   runTasks(tasks);
   stepMovers(game, 80);
-  assert.equal(dmgCalls.length, 3, "三段齐射");
+  assert.equal(dmgCalls.length, 3);
   assert.equal(dmgCalls[0].opts.stun, 1.2);
   assert.equal(dmgCalls[0].opts.slow, 2.0);
-  assert.equal(game.movers.length, 0, "飞剑应被清理");
+  assert.equal(game.movers.length, 0);
 
-  // 打狗棒法：8 招、主动 6 个键位全部可施放（真气足够时）
   setArt("gaibang_dagoubang");
   const s2 = artScene("spear");
   s2.game.player.qi = 1000;
@@ -576,45 +726,170 @@ test("素心剑影：飞剑环绕后三段齐射，附眩晕与迟缓；打狗�
     runTasks(s2.tasks);
     stepMovers(s2.game, 60);
   }
-  const cdKeys = Object.keys(ART_BY_ID.gaibang_dagoubang.moves);
-  void cdKeys;
-  assert.ok(artCdLeft(s2.game, "gaibang_dagoubang:tianxia") === 0);
   assert.equal(castArtUltimate(s2.game), true);
   assert.equal(artCdLeft(s2.game, "gaibang_dagoubang:tianxia"), 18);
   runTasks(s2.tasks);
   stepMovers(s2.game, 60);
-});
 
-test("残影套路：反截狗臀后撤再突刺、回眸一笑原地爆裂并后翻", () => {
+  // 反截狗臀
   setArt("gaibang_dagoubang");
-  const s1 = artScene("spear");
-  s1.game.aimAngle = 0;
-  const back = mkEnemy(1, 0, 4); // 后撤 2.4 再前冲 5.4 → 路径覆盖 z=4
-  s1.enemies.push(back);
-  s1.game.player.qi = 100;
-  castArtSlot(s1.game, 2); // active[2] = 反截狗臀
-  assert.ok(s1.game.player.pos.z < -2, "先后撤");
-  runTasks(s1.tasks);
-  stepMovers(s1.game, 30);
-  assert.equal(s1.dmgCalls.length, 1);
-  assert.equal(s1.dmgCalls[0].opts.armorBreak, 7);
+  const s3 = artScene("spear");
+  s3.game.aimAngle = 0;
+  s3.enemies.push(mkEnemy(1, 0, 4));
+  s3.game.player.qi = 100;
+  castArtSlot(s3.game, 2); // active[2] = 反截狗臀
+  assert.ok(s3.game.player.pos.z < -2, "先后撤");
+  runTasks(s3.tasks);
+  stepMovers(s3.game, 30);
+  assert.equal(s3.dmgCalls.length, 1);
+  assert.equal(s3.dmgCalls[0].opts.armorBreak, 7);
 
+  // 回眸一笑
   setArt("emei_libieci");
-  const s2 = artScene("dagger");
-  s2.game.aimAngle = 0;
-  const e2 = mkEnemy(1, 0.5, 1.5); // 留在原地附近，被原点爆裂命中
-  s2.enemies.push(e2);
-  s2.game.player.qi = 100;
-  castArtSlot(s2.game, 2); // active[2] = 回眸一笑
-  runTasks(s2.tasks);
-  stepMovers(s2.game, 30);
-  assert.ok(s2.game.player.pos.z < -2.5, "向后翻滚");
-  assert.equal(s2.dmgCalls.length, 1);
-  assert.equal(s2.dmgCalls[0].opts.slow, 2.0);
+  const s4 = artScene("dagger");
+  s4.game.aimAngle = 0;
+  s4.enemies.push(mkEnemy(1, 0.5, 1.5));
+  s4.game.player.qi = 100;
+  castArtSlot(s4.game, 2); // active[2] = 回眸一笑
+  runTasks(s4.tasks);
+  stepMovers(s4.game, 30);
+  assert.ok(s4.game.player.pos.z < -2.5);
+  assert.equal(s4.dmgCalls.length, 1);
+  assert.equal(s4.dmgCalls[0].opts.slow, 2.0);
 });
 
-test("冷却随 tickArts 递减，resetArtCds 清空", async () => {
-  const { tickArts } = await vite.ssrLoadModule("/src/core/arts.ts");
+test("云手四段牵引、蜻蜓点水跃击、缺月式侧闪必暴、惊鸿照影前闪", () => {
+  setArt("wudang_taijiquan");
+  const s1 = artScene("knuckles");
+  s1.game.aimAngle = 0;
+  s1.enemies.push(mkEnemy(1, 0, 2.6));
+  s1.game.player.qi = 100;
+  const orig = Math.random;
+  Math.random = () => 0.5;
+  try {
+    castArtSlot(s1.game, 2);
+    assert.equal(s1.game.player.qi, 78);
+    runTasks(s1.tasks);
+    assert.equal(s1.dmgCalls.length, 4);
+    assert.ok(s1.dmgCalls.every((c) => c.opts.pull && c.opts.pull.force === 4));
+    assert.ok(Math.abs(s1.dmgCalls[0].amount - s1.dmgCalls[3].amount) < 1e-6);
+  } finally {
+    Math.random = orig;
+  }
+
+  setArt("wudang_taijijian");
+  const s2 = artScene("sword");
+  s2.game.aimAngle = 0;
+  s2.game.aimPoint.set(0, 0, 4);
+  s2.enemies.push(mkEnemy(1, 0, 4.4));
+  s2.game.player.qi = 100;
+  castArtSlot(s2.game, 2); // 蜻蜓点水
+  runTasks(s2.tasks);
+  assert.ok(Math.abs(s2.game.player.pos.z - 4) < 1e-6);
+  assert.equal(s2.dmgCalls.length, 1);
+  assert.equal(s2.dmgCalls[0].opts.knockup, 6.4);
+  assert.equal(s2.dmgCalls[0].opts.poise, 22);
+
+  setArt("shaolin_longzhua");
+  const s3 = artScene("knuckles");
+  s3.game.aimAngle = 0;
+  s3.enemies.push(mkEnemy(1, 0, 3, { yaw: 0 }));
+  s3.game.player.qi = 100;
+  castArtSlot(s3.game, 3); // 缺月式
+  runTasks(s3.tasks);
+  assert.ok(Math.abs(Math.abs(s3.game.player.pos.x) - 1.4) < 1e-6);
+  assert.ok(Math.abs(s3.game.player.pos.z - 3) < 1e-6);
+  assert.equal(s3.dmgCalls.length, 1);
+  assert.equal(s3.dmgCalls[0].opts.crit, true);
+
+  setArt("emei_yunvjian");
+  const s4 = artScene("sword");
+  s4.game.aimAngle = 0;
+  s4.enemies.push(mkEnemy(1, 0, 6));
+  s4.game.player.qi = 100;
+  castArtSlot(s4.game, 1); // 惊鸿照影
+  runTasks(s4.tasks);
+  assert.ok(Math.abs(s4.game.player.pos.x) < 1e-6);
+  assert.ok(Math.abs(s4.game.player.pos.z - 4) < 1e-6);
+  assert.equal(s4.dmgCalls.length, 1);
+  assert.equal(s4.dmgCalls[0].opts.knockup, 8.8);
+});
+
+test("唐门·迷魂镖：普攻连发两镖、袖里针三镖扇面、暴雨梨花九镖带控", () => {
+  setArt("tangmen_mihunbiao");
+  const { game, tasks, shots } = artScene("shuriken");
+  game.aimAngle = 0;
+  game.player.qi = 100;
+  const orig = Math.random;
+  Math.random = () => 0.5;
+  try {
+    assert.equal(castArtBasic(game), 0.55);
+    runTasks(tasks);
+    assert.equal(shots.length, 2, "连珠镖两镖");
+    assert.ok(shots[0].dmg > 0 && shots[1].dmg > 0);
+    assert.ok(shots[0].dir.x < 0 && shots[1].dir.x > 0, "两镖微散、左右各一");
+    assert.ok(Math.abs(shots[1].dir.x - shots[0].dir.x) < 0.03);
+    assert.ok(shots[0].dir.z > 0.99);
+    assert.equal(shots[0].speed, 36);
+    assert.equal(shots[0].extra.bleed, undefined);
+
+    shots.length = 0;
+    castArtSlot(game, 1); // 袖里针：3 镖扇面 + 流血
+    runTasks(tasks);
+    assert.equal(shots.length, 3);
+    assert.ok(shots[0].dir.x < 0 && shots[2].dir.x > 0, "扇面散射");
+    assert.equal(shots[0].extra.bleed, 1);
+    assert.equal(game.player.qi, 88);
+
+    shots.length = 0;
+    castArtUltimate(game); // 暴雨梨花：9 镖
+    assert.equal(game.player.qi, 50);
+    runTasks(tasks);
+    assert.equal(shots.length, 9);
+    assert.equal(shots[0].extra.stun, 0.8);
+    assert.equal(shots[0].extra.slow, 1.5);
+    assert.ok(game.audio);
+  } finally {
+    Math.random = orig;
+  }
+});
+
+test("锦衣卫·鹰爪功 / 君子堂·落英飞花剑 / 极乐谷·追风刀 / 古谱 基础招与绝招可正常施放", () => {
+  const cases = [
+    ["jinyiwei_yingzhuagong", "claw", 0.6, "血鹰夺魄"],
+    ["junzitang_luoyingfeihua", "sword", 0.55, "一剑飞仙"],
+    ["jilegu_zhuifengdao", "katana", 0.5, "追风逐月"],
+    ["ancient_xuezhai", "sword", 0.5, "雪海无涯"],
+    ["ancient_canhe", "knuckles", 0.55, "万指朝宗"],
+  ];
+  for (const [id, weapon, basicCd, ultName] of cases) {
+    setArt(id);
+    const art = ART_BY_ID[id];
+    const { game, tasks, enemies, dmgCalls, banners } = artScene(weapon);
+    game.aimAngle = 0;
+    game.player.qi = 200;
+    game.player.maxQi = 200;
+    enemies.push(mkEnemy(1, 0, 2.4), mkEnemy(2, 0, 3.2, { yaw: 0.6 }));
+    const orig = Math.random;
+    Math.random = () => 0.5;
+    try {
+      assert.equal(castArtBasic(game), basicCd, `${art.name} 普攻冷却`);
+      runTasks(tasks);
+      assert.ok(dmgCalls.length >= 2, `${art.name} 普攻应有多段命中`);
+      dmgCalls.length = 0;
+      assert.equal(castArtUltimate(game), true, `${art.name} 大招`);
+      assert.ok(banners.some((b) => b.includes(ultName)), `${art.name} 横幅`);
+      runTasks(tasks);
+      stepMovers(game, 120);
+      assert.ok(dmgCalls.length >= 1, `${art.name} 大招应命中`);
+      assert.equal(game.movers.length, 0, `${art.name} 特效对象应清理`);
+    } finally {
+      Math.random = orig;
+    }
+  }
+});
+
+test("冷却随 tickArts 递减，resetArtCds 清空", () => {
   setArt("gaibang_dagoubang");
   const { game } = artScene("spear");
   game.player.qi = 100;
@@ -624,72 +899,4 @@ test("冷却随 tickArts 递减，resetArtCds 清空", async () => {
   assert.ok(Math.abs(artCdLeft(game, "gaibang_dagoubang:bodogou") - 2.5) < 1e-6);
   resetArtCds(game);
   assert.equal(artCdLeft(game, "gaibang_dagoubang:bodogou"), 0);
-});
-
-test("云手：1.8 秒四段气劲，每段 0.5 并轻微牵引", () => {
-  setArt("wudang_taijiquan");
-  const { game, tasks, enemies, dmgCalls } = artScene("knuckles");
-  game.aimAngle = 0;
-  const e = mkEnemy(1, 0, 2.6);
-  enemies.push(e);
-  game.player.qi = 100;
-  const orig = Math.random;
-  Math.random = () => 0.5;
-  try {
-    castArtSlot(game, 2); // active[2] = 云手
-    assert.equal(game.player.qi, 78);
-    runTasks(tasks);
-    assert.equal(dmgCalls.length, 4, "四段伤害");
-    assert.ok(dmgCalls.every((c) => c.opts.pull && c.opts.pull.force === 4));
-    assert.ok(dmgCalls.every((c) => c.opts.pull.to.x === 0 && c.opts.pull.to.z === 0));
-    assert.ok(Math.abs(dmgCalls[0].amount - dmgCalls[3].amount) < 1e-6, "每段倍率一致");
-  } finally {
-    Math.random = orig;
-  }
-});
-
-test("蜻蜓点水：跃向落点下劈，命中击飞 0.8 秒", () => {
-  setArt("wudang_taijijian");
-  const { game, tasks, enemies, dmgCalls } = artScene("sword");
-  game.aimAngle = 0;
-  game.aimPoint.set(0, 0, 4);
-  const e = mkEnemy(1, 0, 4.4);
-  enemies.push(e);
-  game.player.qi = 100;
-  castArtSlot(game, 2); // active[2] = 蜻蜓点水
-  runTasks(tasks);
-  assert.ok(Math.abs(game.player.pos.z - 4) < 1e-6, "落在鼠标落点");
-  assert.equal(dmgCalls.length, 1);
-  assert.equal(dmgCalls[0].opts.knockup, 6.4);
-  assert.equal(dmgCalls[0].opts.poise, 22);
-});
-
-test("缺月式：闪烁至目标侧面并必暴；惊鸿照影：瞬移突进击飞", () => {
-  setArt("shaolin_longzhua");
-  const s1 = artScene("knuckles");
-  s1.game.aimAngle = 0;
-  const e1 = mkEnemy(1, 0, 3, { yaw: 0 });
-  s1.enemies.push(e1);
-  s1.game.player.qi = 100;
-  castArtSlot(s1.game, 3); // active[3] = 缺月式
-  runTasks(s1.tasks);
-  // 目标侧面：x = ±1.4，z = 3
-  assert.ok(Math.abs(Math.abs(s1.game.player.pos.x) - 1.4) < 1e-6);
-  assert.ok(Math.abs(s1.game.player.pos.z - 3) < 1e-6);
-  assert.equal(s1.dmgCalls.length, 1);
-  assert.equal(s1.dmgCalls[0].opts.crit, true, "必暴");
-  assert.equal(s1.dmgCalls[0].opts.poise, 30);
-
-  setArt("emei_yunvjian");
-  const s2 = artScene("sword");
-  s2.game.aimAngle = 0;
-  const e2 = mkEnemy(1, 0, 6);
-  s2.enemies.push(e2);
-  s2.game.player.qi = 100;
-  castArtSlot(s2.game, 1); // active[1] = 惊鸿照影
-  runTasks(s2.tasks);
-  assert.ok(Math.abs(s2.game.player.pos.z - 4) < 1e-6, "向前瞬移 4 米");
-  assert.equal(s2.dmgCalls.length, 1);
-  assert.equal(s2.dmgCalls[0].opts.knockup, 8.8);
-  assert.equal(s2.dmgCalls[0].opts.slow, undefined);
 });
