@@ -2,7 +2,11 @@ import { createStore } from "zustand/vanilla";
 import { gameStore, statsFromItem, type Affix, type Stats, type WeaponItem } from "./items";
 import { RARITY, WEAPONS, type WeaponId } from "./palette";
 import { qiMaxBonus, regenMul, spentInsight, XINFA_MAX, type XinfaSlice } from "./xinfa";
-import { ART_BY_ID, ENTRY_ART_ID, LEGACY_ART_ALIASES, SCHOOL_BY_ID, SCROLL_BY_ART } from "./SchoolsAndArtsConfig";
+import { ART_BY_ID, ART_LEVEL_MAX, ENTRY_ART_ID, LEGACY_ART_ALIASES, SCHOOL_BY_ID, SCROLL_BY_ART } from "./SchoolsAndArtsConfig";
+import {
+  INTERNAL_BASIC_ID, INTERNAL_BY_ID, INTERNAL_MAX, BASIC_REGEN_MUL, activeInternal, internalTotals,
+  schoolInternalArtId,
+} from "./InternalArtsConfig";
 
 export type SceneId = "village" | "wilderness" | "canyon" | "capital" | "temple";
 
@@ -60,13 +64,15 @@ export interface QuestDef {
   exp: number;
   stones: number;
   copper: number;
+  /** 额外奖励的修为（v9） */
+  cultivation: number;
 }
 
 export const QUESTS: QuestDef[] = [
-  { id: "q1", name: "初入江湖", desc: "击败 5 名荒郊山贼", target: "bandit", need: 5, exp: 150, stones: 2, copper: 30 },
-  { id: "q2", name: "狼患未平", desc: "猎杀 8 头恶狼", target: "wolf", need: 8, exp: 300, stones: 3, copper: 60 },
-  { id: "q3", name: "叛徒踪迹", desc: "击退 3 名叛逃刀客", target: "swordsman", need: 3, exp: 520, stones: 4, copper: 120 },
-  { id: "q4", name: "荒郊肃清", desc: "再退 10 名山贼", target: "bandit", need: 10, exp: 780, stones: 6, copper: 200 },
+  { id: "q1", name: "初入江湖", desc: "击败 5 名荒郊山贼", target: "bandit", need: 5, exp: 150, stones: 2, copper: 30, cultivation: 100 },
+  { id: "q2", name: "狼患未平", desc: "猎杀 8 头恶狼", target: "wolf", need: 8, exp: 300, stones: 3, copper: 60, cultivation: 150 },
+  { id: "q3", name: "叛徒踪迹", desc: "击退 3 名叛逃刀客", target: "swordsman", need: 3, exp: 520, stones: 4, copper: 120, cultivation: 220 },
+  { id: "q4", name: "荒郊肃清", desc: "再退 10 名山贼", target: "bandit", need: 10, exp: 780, stones: 6, copper: 200, cultivation: 320 },
 ];
 
 export interface RPGState {  level: number;
@@ -98,6 +104,16 @@ export interface RPGState {  level: number;
   activeSecondaryArtId: string;
   /** 古谱残卷：artId -> 数量 */
   artScrolls: Record<string, number>;
+  /** 历练 / 修为值（v9：套路升重与内功修炼共用） */
+  cultivationExp: number;
+  /** 武学套路重数：artId -> 1..9（缺省视为 1 重） */
+  artLevels: Record<string, number>;
+  /** 已学会的内功（v9：默认含江湖吐纳功） */
+  learnedInternalArts: string[];
+  /** 内功层数：internalId -> 1..9 */
+  internalArtLevels: Record<string, number>;
+  /** 当前运行的内功（同时只能运行 1 套） */
+  activeInternalArtId: string;
   /** 已探索到黑风峡谷 */
   canyonUnlocked: boolean;
 
@@ -148,6 +164,11 @@ export const rpgStore = createStore<RPGState>(() => ({
   activePrimaryArtId: ENTRY_ART_ID,
   activeSecondaryArtId: ENTRY_ART_ID,
   artScrolls: {},
+  cultivationExp: 0,
+  artLevels: {},
+  learnedInternalArts: [INTERNAL_BASIC_ID],
+  internalArtLevels: { [INTERNAL_BASIC_ID]: 1 },
+  activeInternalArtId: INTERNAL_BASIC_ID,
   canyonUnlocked: false,
   comboBest: 0,
   comboTotal: 0,
@@ -166,10 +187,29 @@ export const rpgStore = createStore<RPGState>(() => ({
 
 /* ---------------- 等级 ---------------- */
 export const expToNext = (lv: number) => 70 + lv * 55;
-export const maxHpOf = (s = rpgStore.getState()) => 240 + s.vit * 25;
-export const maxQiOf = (s = rpgStore.getState()) => 100 + s.end * 10 + qiMaxBonus(s as XinfaSlice);
-/** 脱战回复倍率（归元诀） */
-export const regenFactor = (s = rpgStore.getState()) => regenMul(s as XinfaSlice);
+/** 击杀敌人获得的修为比例（约为敌人经验值的 60%） */
+export const KILL_CULT_RATIO = 0.6;
+export const cultivationFromKill = (exp: number) => Math.max(1, Math.round(exp * KILL_CULT_RATIO));
+
+export const maxHpOf = (s = rpgStore.getState()) => {
+  const it = internalTotals(s);
+  return Math.round((240 + (s.vit + it.vit) * 25) * (1 + it.hpPct));
+};
+export const maxQiOf = (s = rpgStore.getState()) => {
+  const it = internalTotals(s);
+  return Math.round((100 + (s.end + it.end) * 10 + qiMaxBonus(s as XinfaSlice)) * (1 + it.qiPct));
+};
+/** 脱战回复倍率（归元诀 + 江湖吐纳功） */
+export const regenFactor = (s = rpgStore.getState()) =>
+  regenMul(s as XinfaSlice) * (activeInternal(s)?.def.id === INTERNAL_BASIC_ID ? 1 + BASIC_REGEN_MUL : 1);
+
+/** 增加修为（历练值） */
+export function addCultivation(n: number): number {
+  if (!n) return rpgStore.getState().cultivationExp;
+  const next = Math.max(0, Math.floor(rpgStore.getState().cultivationExp + n));
+  rpgStore.setState({ cultivationExp: next });
+  return next;
+}
 
 /** 返回升了几级（每级 +4 属性点 +1 悟性点） */
 export function addExp(amount: number): number {
@@ -220,13 +260,17 @@ export function addCopper(n: number) {
 /* ---------------- 四维 -> 战斗属性 ---------------- */
 export function augmentStats(base: Stats): Stats {
   const s = rpgStore.getState();
+  // 内功常驻加成：四维按「基础四维 + 内功加成」折算，再叠加百分比与直接数值
+  const it = internalTotals(s);
+  const str = s.str + it.str, vit = s.vit + it.vit, end = s.end + it.end, agi = s.agi + it.agi;
   const out = { ...base };
-  out.flatAtk += s.str * 3;
-  out.defense += s.vit * 1;
-  out.crit = Math.min(0.95, out.crit + s.agi * 0.008);
-  out.mspeed += s.agi * 0.0025;
-  out.haste += s.agi * 0.004;
-  out.qiregen += s.end * 0.08;
+  out.flatAtk += str * 3;
+  out.defense += vit * 1 + it.defense;
+  out.crit = Math.min(0.95, out.crit + agi * 0.008 + it.crit);
+  out.mspeed += agi * 0.0025 + it.mspeed;
+  out.haste += agi * 0.004;
+  out.qiregen += end * 0.08;
+  out.critDmg += it.critDmg;
   return out;
 }
 
@@ -261,6 +305,7 @@ export function claimQuest(): QuestDef | null {
   addExp(q.exp);
   addCopper(q.copper);
   addMaterial(q.stones);
+  addCultivation(q.cultivation ?? 0);
   const next = s.questIndex + 1;
   rpgStore.setState({
     questIndex: next < QUESTS.length ? next : s.questIndex,
@@ -306,7 +351,7 @@ export function weaponAtkMul(item: WeaponItem | null): number {
 /* =====================================================================
  *  存档
  * ===================================================================== */
-export const SAVE_VERSION = 8;
+export const SAVE_VERSION = 9;
 
 export interface SaveData {
   version: number;
@@ -348,6 +393,16 @@ export interface SaveData {
   activeSecondaryArtId: string;
   /** 古谱残卷数量（v8 新增） */
   artScrolls: Record<string, number>;
+  /** 历练 / 修为值（v9 新增，默认 0） */
+  cultivationExp: number;
+  /** 武学套路重数：artId -> 1..9（v9 新增，默认 {}，已学套路视为 1 重） */
+  artLevels: Record<string, number>;
+  /** 已学会的内功（v9 新增，默认 ['internal_basic']） */
+  learnedInternalArts: string[];
+  /** 内功层数（v9 新增，默认 { internal_basic: 1 }） */
+  internalArtLevels: Record<string, number>;
+  /** 当前运行的内功（v9 新增，默认 'internal_basic'） */
+  activeInternalArtId: string;
 }
 
 const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
@@ -414,6 +469,45 @@ const cleanScrolls = (v: unknown): Record<string, number> => {
       if (val > 0) out[k] = val;
     }
   }
+  return out;
+};
+
+/** 套路重数清洗：合法 id、1~9 夹取；旧 id 别名迁移 */
+const cleanArtLevels = (v: unknown): Record<string, number> => {
+  const out: Record<string, number> = {};
+  if (v && typeof v === "object") {
+    for (const [raw, n] of Object.entries(v as Record<string, unknown>)) {
+      const id = LEGACY_ART_ALIASES[raw] ?? raw;
+      if (!(id in ART_BY_ID)) continue;
+      const lv = Math.max(1, Math.min(ART_LEVEL_MAX, num0(n)));
+      out[id] = Math.max(out[id] ?? 1, lv);
+    }
+  }
+  return out;
+};
+
+/** 已学内功清洗：至少含江湖吐纳功；曾拜入某门派则自动补发对应门派内功（老档过渡） */
+const cleanInternalLearned = (v: unknown, schoolId: string): string[] => {
+  const out: string[] = [];
+  const add = (id: string) => {
+    if (id in INTERNAL_BY_ID && !out.includes(id)) out.push(id);
+  };
+  if (Array.isArray(v)) for (const x of v) if (typeof x === "string") add(x);
+  if (!out.includes(INTERNAL_BASIC_ID)) out.unshift(INTERNAL_BASIC_ID);
+  if (schoolId !== "none") add(schoolInternalArtId(schoolId));
+  return out;
+};
+
+/** 内功层数清洗：只保留已学内功，1~9 夹取，缺省补 1 */
+const cleanInternalLevels = (v: unknown, learned: string[]): Record<string, number> => {
+  const out: Record<string, number> = {};
+  if (v && typeof v === "object") {
+    for (const [k, n] of Object.entries(v as Record<string, unknown>)) {
+      if (!(k in INTERNAL_BY_ID) || !learned.includes(k)) continue;
+      out[k] = Math.max(1, Math.min(INTERNAL_MAX, num0(n)));
+    }
+  }
+  for (const id of learned) if (!out[id]) out[id] = 1;
   return out;
 };
 
@@ -522,6 +616,16 @@ export function migrateSave(raw: unknown): SaveData | null {
     typeof schoolRaw === "string" && (schoolRaw === "none" || schoolRaw in SCHOOL_BY_ID) ? schoolRaw : "none";
   const schoolReputation = Math.min(9999, num0(d.schoolReputation ?? rpgIn.schoolReputation));
   const artScrolls = cleanScrolls(d.artScrolls ?? rpgIn.artScrolls);
+  // v9：修为 / 套路重数 / 内功
+  const cultivationExp = Math.max(0, Math.floor(num(d.cultivationExp ?? rpgIn.cultivationExp, 0)));
+  const artLevels = cleanArtLevels(d.artLevels ?? rpgIn.artLevels);
+  const learnedInternalArts = cleanInternalLearned(d.learnedInternalArts ?? rpgIn.learnedInternalArts, schoolId);
+  const internalArtLevels = cleanInternalLevels(d.internalArtLevels ?? rpgIn.internalArtLevels, learnedInternalArts);
+  const activeInternalRaw = d.activeInternalArtId ?? rpgIn.activeInternalArtId;
+  const activeInternalArtId =
+    typeof activeInternalRaw === "string" && learnedInternalArts.includes(activeInternalRaw)
+      ? activeInternalRaw
+      : INTERNAL_BASIC_ID;
   const w0 = slots[0]?.weaponId ?? null;
   const w1 = slots[1]?.weaponId ?? null;
   let activePrimaryArtId = cleanBind(d.activePrimaryArtId ?? rpgIn.activePrimaryArtId, learnedArts, w0);
@@ -581,6 +685,11 @@ export function migrateSave(raw: unknown): SaveData | null {
       activePrimaryArtId,
       activeSecondaryArtId,
       artScrolls,
+      cultivationExp,
+      artLevels,
+      learnedInternalArts,
+      internalArtLevels,
+      activeInternalArtId,
       scene,
       savedAt: num(rpgIn.savedAt, num(d.time, Date.now())),
     },
@@ -602,6 +711,11 @@ export function migrateSave(raw: unknown): SaveData | null {
     activePrimaryArtId,
     activeSecondaryArtId,
     artScrolls,
+    cultivationExp,
+    artLevels,
+    learnedInternalArts,
+    internalArtLevels,
+    activeInternalArtId,
   };
 }
 
@@ -646,6 +760,11 @@ export function saveGame(scene: SceneId, pos: { x: number; z: number }, hp: numb
         activePrimaryArtId: r.activePrimaryArtId,
         activeSecondaryArtId: r.activeSecondaryArtId,
         artScrolls: { ...r.artScrolls },
+        cultivationExp: r.cultivationExp,
+        artLevels: { ...r.artLevels },
+        learnedInternalArts: [...r.learnedInternalArts],
+        internalArtLevels: { ...r.internalArtLevels },
+        activeInternalArtId: r.activeInternalArtId,
         scene, savedAt: Date.now(),
       },
       slots: st.slots.map((i) => (i ? { ...i, affixes: [...i.affixes] } : null)),
@@ -672,6 +791,11 @@ export function saveGame(scene: SceneId, pos: { x: number; z: number }, hp: numb
       activePrimaryArtId: r.activePrimaryArtId,
       activeSecondaryArtId: r.activeSecondaryArtId,
       artScrolls: { ...r.artScrolls },
+      cultivationExp: r.cultivationExp,
+      artLevels: { ...r.artLevels },
+      learnedInternalArts: [...r.learnedInternalArts],
+      internalArtLevels: { ...r.internalArtLevels },
+      activeInternalArtId: r.activeInternalArtId,
     };
     // 存档不再落全局本地键：由 Game.saveNow 写入当前账号的云端名籍（并按账号镜像到本地）
     rpgStore.setState({ savedAt: data.time, hasSave: true });
@@ -712,6 +836,11 @@ export function newGameState() {
     activePrimaryArtId: ENTRY_ART_ID,
     activeSecondaryArtId: ENTRY_ART_ID,
     artScrolls: {},
+    cultivationExp: 0,
+    artLevels: {},
+    learnedInternalArts: [INTERNAL_BASIC_ID],
+    internalArtLevels: { [INTERNAL_BASIC_ID]: 1 },
+    activeInternalArtId: INTERNAL_BASIC_ID,
     canyonUnlocked: false,
     comboBest: 0, comboTotal: 0,
     rage: 0,

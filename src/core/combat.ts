@@ -8,7 +8,11 @@ import type { ZoneDef } from "./scene";
 import { loadWolf, playWolf, type WolfAnim, type WolfProto, type WolfUnit } from "./wolfModel";
 import { StatusManager, type StatusType } from "./status";
 import { bleedKillQi, bleedLifesteal, poiseDmgMul, statusDurMul, thunderCritDmg } from "./xinfa";
-import { rpgStore, addCopper, addExp, addMaterial } from "./rpg";
+import { rpgStore, addCopper, addCultivation, addExp, addMaterial } from "./rpg";
+import {
+  JILEGU_CRIT_BURST, JILEGU_LIFESTEAL, JINYIWEI_KILL_HEAL, SHAOLIN_POISE, TANGMEN_BLEED_BONUS, WUDANG_HIT_QI,
+  activeInternal, internalCritDmgMul, internalHeavyMul, internalVsStateMul, tangmenRefreshChance,
+} from "./InternalArtsConfig";
 import { makeItem } from "./items";
 import { codexKill } from "./codex";
 import { bountyEvent } from "./bounty";
@@ -150,6 +154,10 @@ export interface HitOpts {
   bleed?: number;
   /** 削韧值（重击 / 破甲技专用） */
   poise?: number;
+  /** 状态持续时间倍率（套路 6 重 +20% 等，与心法/被动相乘） */
+  statusMul?: number;
+  /** 是否重击 / 击飞技（降龙心法判定用） */
+  heavy?: boolean;
   /** 牵引：朝某点的速度冲量 */
   pull?: { to: THREE.Vector3; force: number };
   color?: number;
@@ -624,6 +632,9 @@ export class EnemyManager {
     this.game.hits++;
     const s = rpgStore.getState();
     const ps = this.game.player.stats;
+    // 当前运行的内功（InternalArtsConfig）：被动效果统一在此结算
+    const ia = activeInternal(s);
+    const iid = ia?.def.id ?? null;
 
     const isBackstab = opts.forceBackstab;
     const crit = opts.crit || opts.forceCrit || isBackstab;
@@ -632,6 +643,12 @@ export class EnemyManager {
 
     // 追击词缀：对眩晕 / 击飞目标增伤
     if (staggered && ps.chaseBonus > 0) amount *= 1 + ps.chaseBonus;
+    // 降龙心法：重击 / 击飞技伤害额外 +15%
+    if (opts.heavy) amount *= internalHeavyMul(iid);
+    // 玄冥血功：对拉扯 / 眩晕 / 破甲目标伤害 +25%
+    amount *= internalVsStateMul(iid, {
+      stunned: e.status.has("STUN"), pulled: e.status.has("PULL"), armorBroken: e.status.has("ARMOR_BREAK"),
+    });
 
     // ---- 练功木桩：只结算数字，不减血、不还手 ----
     if (e.dummy) {
@@ -655,6 +672,7 @@ export class EnemyManager {
       e.flash = 1;
       e.dummyTotal = (e.dummyTotal ?? 0) + dmg;
       e.dummyHits = (e.dummyHits ?? 0) + 1;
+      this.game.onDummyHit(e); // 木桩练功：每命中 10 次给予少量修为（带短时防刷）
       const hp = e.pos.clone().setY(this.game.scenes.groundAt(e.pos.x, e.pos.z) + 1.35);
       this.game.effects.spark(hp, crit ? 10 : 5, 0xffe6b0, crit ? 7 : 5);
       this.game.showDamage(hp, `${dmg}`, crit ? "crit" : "");
@@ -687,9 +705,12 @@ export class EnemyManager {
     this.game.addRage(crit ? 3 : 2);
     if (e.boss) amount *= 0.85;
     if (crit) {
-      amount *= this.game.player.stats.critDmg
+      let cm = this.game.player.stats.critDmg
         + (isBackstab ? 0.6 : 0)
         + (staggered ? thunderCritDmg(s) : 0);
+      // 玉女心经：对迟缓 / 流血目标的暴击伤害提升 25%
+      cm *= internalCritDmgMul(iid, { slowed: e.status.has("SLOW"), bleeding: e.status.has("BLEED") });
+      amount *= cm;
     }
 
     const dmg = Math.max(1, Math.round(amount));
@@ -701,7 +722,9 @@ export class EnemyManager {
 
     // ---- 韧性：未破防时免疫硬控 ----
     if (e.maxPoise > 0 && e.poiseBreakT <= 0) {
-      e.poise -= (opts.poise ?? (crit ? 14 : 5)) * poiseDmgMul(s) * (1 + ps.poiseBonus);
+      // 易筋经：对敌人韧性削减 +20%；套路 6 重：削韧 +20%（statusMul）
+      e.poise -= (opts.poise ?? (crit ? 14 : 5)) * poiseDmgMul(s) * (opts.statusMul ?? 1)
+        * (1 + ps.poiseBonus + (iid === "internal_shaolin" ? SHAOLIN_POISE : 0));
       e.poiseRegenT = 4;
       if (e.poise <= 0) this.breakPoise(e);
     }
@@ -709,7 +732,8 @@ export class EnemyManager {
     e.status.guarded = guarded;
 
     // ---- 状态异常 ----
-    const durMul = statusDurMul(s);
+    // 撼山功 × 套路 6 重（statusMul）
+    const durMul = statusDurMul(s) * (opts.statusMul ?? 1);
     let resisted = false;
     if (opts.stun) {
       const dur = opts.stun * durMul;
@@ -720,7 +744,7 @@ export class EnemyManager {
     }
     if (opts.knockup) {
       const up = opts.knockup;
-      if (e.status.apply("KNOCKUP", { dur: Math.max(0.65, up * 0.12), vy: up, ignoreGuard: !guarded })) {
+      if (e.status.apply("KNOCKUP", { dur: Math.max(0.65, up * 0.12) * durMul, vy: up, ignoreGuard: !guarded })) {
         e.vy = Math.max(e.vy, up);
         e.y = Math.max(e.y, 0.05);
         e.state = "stun";
@@ -732,7 +756,9 @@ export class EnemyManager {
     }
     if (opts.slow) e.status.apply("SLOW", { dur: opts.slow * durMul });
     if (opts.bleed) {
-      const perTick = Math.max(2, amount * 0.12 * opts.bleed * (1 + ps.bleedBonus));
+      // 毒经秘录：流血伤害 +35%（与装备词缀「流血锋芒」叠加）
+      const bleedAmp = 1 + ps.bleedBonus + (iid === "internal_tangmen" ? TANGMEN_BLEED_BONUS : 0);
+      const perTick = Math.max(2, amount * 0.12 * opts.bleed * bleedAmp);
       e.status.apply("BLEED", { dur: 4.5 * durMul, atk: perTick });
     }
     if (opts.pull) {
@@ -741,6 +767,16 @@ export class EnemyManager {
         dir: opts.pull.to.clone().sub(e.pos).setY(0),
         force: opts.pull.force,
       });
+    }
+    // 毒经秘录：攻击流血目标时有概率刷新其持续时间
+    if (!opts.bleed && iid === "internal_tangmen" && e.status.has("BLEED")) {
+      if (Math.random() < tangmenRefreshChance(ia?.layer ?? 1)) {
+        const b = e.status.fx.BLEED;
+        if (b) b.t = Math.max(b.t, 4.5 * durMul);
+        this.game.effects.spark(
+          e.pos.clone().setY(this.game.scenes.groundAt(e.pos.x, e.pos.z) + 1.2), 4, 0x8fd66a, 3, 0.6, 0.9
+        );
+      }
     }
     void (opts.lift && !opts.knockup);
 
@@ -758,18 +794,33 @@ export class EnemyManager {
     const hitPos = e.pos.clone().setY(this.game.scenes.groundAt(e.pos.x, e.pos.z) + e.y + (e.boss ? 2.2 : isElite ? 1.6 : 1.05));
     this.game.effects.spark(hitPos, crit ? 12 : 6, opts.color ?? (isBackstab ? 0xffd166 : C.paperDim), crit ? 8 : 5.5);
     this.game.showDamage(hitPos, `${dmg}`, crit ? (isBackstab ? "backstab" : "crit") : "");
+    // 修罗灭世功：暴击时额外爆发一次小额暗红真气伤害
+    if (crit && iid === "internal_jilegu" && e.hp > 0) {
+      const burst = Math.max(1, Math.round(dmg * JILEGU_CRIT_BURST));
+      e.hp -= burst;
+      const bp = hitPos.clone().setY(hitPos.y + 0.42);
+      this.game.showDamage(bp, `${burst}`, "crit");
+      this.game.effects.spark(bp, 8, 0xb01818, 6, 0.7, 1.1);
+    }
     if (resisted) this.game.showDamage(hitPos.clone().setY(hitPos.y + 0.42), "霸体·免疫", "resist");
     this.game.audio.hit(crit || isElite);
     this.game.addHitstop(opts.hitstop ?? (crit ? 0.055 : 0.028));
     if (opts.shake) this.game.screenShake(opts.shake);
 
-    // 吸血：装备词缀 + 饮血经（目标流血时生效）
-    const ls = this.game.player.stats.lifesteal + (e.status.has("BLEED") ? bleedLifesteal(s) : 0);
+    // 吸血：装备词缀 + 修罗灭世功（8%）+ 饮血经（目标流血时生效）
+    const ls = this.game.player.stats.lifesteal
+      + (iid === "internal_jilegu" ? JILEGU_LIFESTEAL : 0)
+      + (e.status.has("BLEED") ? bleedLifesteal(s) : 0);
     if (ls > 0) this.game.player.heal(dmg * ls, hitPos);
     // 嗜血夺魄：命中回气（静默，不刷屏）
     if (ps.hitQi > 0) {
       const p = this.game.player;
       if (p.qi < p.maxQi) p.qi = Math.min(p.maxQi, p.qi + ps.hitQi);
+    }
+    // 太极神功：每次命中敌人回复 2 点真气
+    if (iid === "internal_wudang") {
+      const p = this.game.player;
+      if (p.qi < p.maxQi) p.qi = Math.min(p.maxQi, p.qi + WUDANG_HIT_QI);
     }
 
     if (e.hp <= 0) this.kill(e, s);
@@ -836,6 +887,11 @@ export class EnemyManager {
       this.dropBossLoot(pos);
       this.game.onBossHp(0);
     }
+    // 玄冥血功：击败敌人回复 10% 气血
+    if (activeInternal(s)?.def.id === "internal_jinyiwei" && !e.dummy) {
+      const p = this.game.player;
+      if (p.hp < p.maxHp) p.heal(p.maxHp * JINYIWEI_KILL_HEAL, pos.clone().setY(2.0));
+    }
     this.game.onEnemyKilled(e);
     this.releaseWolf(e.id);
     this.list = this.list.filter((x) => x !== e);
@@ -852,7 +908,8 @@ export class EnemyManager {
     addMaterial(12);
     addCopper(320);
     addExp(1200);
-    g.toast("黑风寨主伏诛 · 玄铁 +12　铜钱 +320");
+    addCultivation(Math.round(1200 * 0.6));
+    g.toast("黑风寨主伏诛 · 玄铁 +12　铜钱 +320　修为 +720");
     g.showBanner("黑 风 寨 主 · 伏 诛");
   }
 
@@ -1430,6 +1487,8 @@ interface Projectile {
   color: THREE.Color;
   /** 命中时附加的状态（击飞 / 迟缓 / 流血…） */
   extra?: HitOpts;
+  /** 套路 9 重：投射物命中时的额外暴击率 */
+  critBonus?: number;
   onHit?: (enemy: Enemy) => void;
   onExpire?: () => void;
 }
@@ -1498,11 +1557,14 @@ export class ProjectileSystem {
     });
   }
 
-  spawnShuriken(pos: THREE.Vector3, dir: THREE.Vector3, speed: number, dmg: number, onHit?: (e: Enemy) => void, extra?: HitOpts) {
+  spawnShuriken(
+    pos: THREE.Vector3, dir: THREE.Vector3, speed: number, dmg: number,
+    onHit?: (e: Enemy) => void, extra?: HitOpts, critBonus = 0
+  ) {
     return this.add("shuriken", {
       kind: "shuriken", pos: pos.clone(), vel: dir.clone().normalize().multiplyScalar(speed),
       life: 1.8, radius: 0.3, dmg, owner: "player", pierce: 0, gravity: 0, spin: 26,
-      color: new THREE.Color(0x28d9ff).multiplyScalar(2.5), onHit, extra,
+      color: new THREE.Color(0x28d9ff).multiplyScalar(2.5), onHit, extra, critBonus,
     });
   }
 
@@ -1560,7 +1622,7 @@ export class ProjectileSystem {
                   this.game.player.artVenomT > 0 ? this.game.player.artVenomCrit ?? 0.2 : 0;
                 this.game.enemies.damage(e, p.dmg, {
                   knock: 4, knockDir: dir, color: p.color.getHex(),
-                  crit: this.game.rollCrit(e, venomBonus),
+                  crit: this.game.rollCrit(e, venomBonus + (p.critBonus ?? 0)),
                   ...(p.extra ?? {}),
                 });
                 if (p.onHit) p.onHit(e);

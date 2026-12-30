@@ -8,7 +8,15 @@ import {
   ART_BY_ID, SCHOOLS, SCHOOL_NAME, TIER_NAME, artsOfSchool, moveHotkey, weaponNames,
   type ArtId, type SchoolId, type MartialArtSet, type MartialArtSkill,
 } from "../core/SchoolsAndArtsConfig";
-import { artForSlot, bindArtToSlot, boundArtId, type Slot } from "../core/arts";
+import {
+  ART_LEVEL_MAX, artCdMul, artCritBonus, artDmgMul, artLevelOf, artLevelUp, artQiMul, artStatusMul,
+  artUpgradeCost, artForSlot, bindArtToSlot, boundArtId, type Slot,
+} from "../core/arts";
+import {
+  INTERNAL_ARTS, INTERNAL_MAX, activeInternal, internalBonusLines, internalLayer, internalUpgradeCost,
+  schoolInternalArtId, type InternalArtDef,
+} from "../core/InternalArtsConfig";
+import { activateInternalArt, isInternalLearned, upgradeInternalArt } from "../core/internal";
 import {
   BETRAY_COST, REP_BOUNTY, joinSchool, leaveSchool, schoolDef, addSchoolRep, scrollState,
 } from "../core/school";
@@ -52,6 +60,9 @@ export class RPCPanels {
   private schoolRepText: HTMLElement;
   private schoolRepFill: HTMLElement;
   private artsSchool: SchoolId = "none";
+  /** K 面板视图：武学套路 / 内功心法 */
+  private artsMode: "arts" | "internal" = "arts";
+  private internalLineEl: HTMLElement;
   private shopKind: "peddler" | "doctor" = "peddler";
   private questBox: HTMLElement;
   private sceneName: HTMLElement;
@@ -85,6 +96,7 @@ export class RPCPanels {
     this.schoolNameEl = $("school-name");
     this.schoolRepText = $("school-rep-text");
     this.schoolRepFill = $("school-rep-fill");
+    this.internalLineEl = $("internal-line");
     this.questBox = $("quest-box");
     this.sceneName = $("scene-name");
     this.lvBadge = $("lv-badge");
@@ -108,9 +120,13 @@ export class RPCPanels {
   syncHud() {
     const s = rpgStore.getState();
     const q = currentQuest();
-    const key = `${s.level}|${s.exp}|${s.copper}|${s.stones}|${s.questIndex}|${s.questProgress}|${s.scene}|${q?.id}|${s.schoolId}|${s.schoolReputation}`;
+    const ia = activeInternal(s);
+    const key = `${s.level}|${s.exp}|${s.copper}|${s.stones}|${s.questIndex}|${s.questProgress}|${s.scene}|${q?.id}|${s.schoolId}|${s.schoolReputation}|${s.cultivationExp}|${s.activeInternalArtId}|${s.internalArtLevels?.[s.activeInternalArtId]}`;
     if (key === this.lastHud) return;
     this.lastHud = key;
+    if (this.internalLineEl) {
+      this.internalLineEl.innerHTML = `修为 <b>${Math.floor(s.cultivationExp ?? 0)}</b> · ${ia ? `运行：${ia.def.name} (${ia.layer}层)` : "未运行内功"}`;
+    }
 
     this.lvBadge.textContent = `LV.${s.level}`;
     const need = expToNext(s.level);
@@ -226,6 +242,7 @@ export class RPCPanels {
   renderAttr() {
     const s = rpgStore.getState();
     const need = expToNext(s.level);
+    const ia = activeInternal(s);
     const row = (key: "str" | "vit" | "end" | "agi", name: string, eff: string) => `
       <div class="attr-row">
         <div class="name">${name}</div>
@@ -241,6 +258,7 @@ export class RPCPanels {
       <div class="attr-head">
         <div class="attr-lv">LV.${s.level}<small>经验 ${Math.floor(s.exp)} / ${need}</small></div>
         <div class="attr-free">属性点 <b>${s.attrPoints}</b>　悟性 <b>${s.insightPoints}</b></div>
+        <div class="attr-free">修为 <b>${Math.floor(s.cultivationExp ?? 0)}</b>　运行内功 <b>${ia ? `《${ia.def.name}》第 ${ia.layer} 层` : "无"}</b></div>
       </div>
       <div class="attr-list">
         ${row("str", "力量", `外功伤害 +${s.str * 3}（每点 +3 攻击）`)}
@@ -256,7 +274,7 @@ export class RPCPanels {
         <div>真气上限<b>${this.game.player.maxQi}</b></div>
         <div>移动速度<b>${(this.game.player.baseSpeed * (1 + this.game.player.stats.mspeed)).toFixed(1)}</b></div>
       </div>
-      <div class="hintline">击败荒郊敌人与完成任务可获得经验</div>`;
+      <div class="hintline">击败荒郊敌人与完成任务可获得经验与修为；修为在 K 面板用于武学升重与内功修炼</div>`;
 
     this.attrEl.querySelectorAll<HTMLButtonElement>("[data-attr]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -529,7 +547,7 @@ export class RPCPanels {
     if (s.questProgress >= q.need) {
       this.dialogue(
         "村长",
-        `【${q.name}】已完成！<br>这是答应你的酬劳：${q.exp} 点经验、${q.stones} 颗玄铁强化石、${q.copper} 枚铜钱。`,
+        `【${q.name}】已完成！<br>这是答应你的酬劳：${q.exp} 点经验、${q.stones} 颗玄铁强化石、${q.copper} 枚铜钱、${q.cultivation ?? 0} 点修为。`,
         [{
           label: "领取酬劳",
           primary: true,
@@ -537,7 +555,7 @@ export class RPCPanels {
             const next = claimQuest();
             this.game.player.refreshStats();
             this.game.audio.pickup(3);
-            this.game.toast(`任务完成 · 获得 ${q.exp} 经验`);
+            this.game.toast(`任务完成 · 获得 ${q.exp} 经验 · 修为 +${q.cultivation ?? 0}`);
             if (next) this.game.toast(`新委托：【${next.name}】${next.desc}`);
             this.game.autosave();
           },
@@ -625,7 +643,7 @@ export class RPCPanels {
       const accepted = isAccepted(b.id);
       const prog = Math.min(progressOf(b.id), b.need);
       const ready = canClaim(b);
-      const reward = `铜钱 ${b.reward.copper} · 玄铁 ${b.reward.stones} · 经验 ${b.reward.exp}${b.reward.insight ? ` · 悟性 ${b.reward.insight}` : ""}`;
+      const reward = `铜钱 ${b.reward.copper} · 玄铁 ${b.reward.stones} · 经验 ${b.reward.exp}${b.reward.cultivation ? ` · 修为 ${b.reward.cultivation}` : ""}${b.reward.insight ? ` · 悟性 ${b.reward.insight}` : ""}`;
       const btn = claimed
         ? `<span class="cost">已领取</span>`
         : ready
@@ -676,7 +694,7 @@ export class RPCPanels {
           this.game.toast(`悬赏完成 · 门派声望 +${REP_BOUNTY}`);
         }
         this.game.audio.metal();
-        this.game.toast(`悬赏完成 · ${got.name}`);
+        this.game.toast(`悬赏完成 · ${got.name} · 修为 +${got.reward.cultivation ?? 0}`);
         this.game.effects.spark(this.game.player.pos.clone().setY(1.2), 16, 0xffd166, 6, 0.9);
         this.renderBounty();
         this.game.autosave();
@@ -1066,8 +1084,26 @@ export class RPCPanels {
     const active = artForSlot(slot, this.game.weaponId);
     const fallbackTab: SchoolId = s.schoolId !== "none" ? (s.schoolId as SchoolId) : (active?.schoolId ?? "none");
     this.artsSchool = school ?? fallbackTab;
+    if (school) this.artsMode = "arts";
     this.renderArts();
     this.open(this.artsEl);
+  }
+
+  /** 重数进度点 */
+  private artLvPips(lv: number): string {
+    return `<span class="lv-pips">${Array.from({ length: ART_LEVEL_MAX }, (_, i) => `<i class="${i < lv ? "on" : ""}"></i>`).join("")}</span>`;
+  }
+
+  /** 某套路当前重数的效果摘要（伤害 / 冷却 / 里程碑） */
+  private artLevelSummary(lv: number): string {
+    const parts = [
+      `伤害 +${Math.round((artDmgMul(lv) - 1) * 100)}%`,
+      `冷却 -${Math.round((1 - artCdMul(lv)) * 100)}%`,
+    ];
+    if (lv >= 3) parts.push(`真气 -${Math.round((1 - artQiMul(lv)) * 100)}%`);
+    if (lv >= 6) parts.push(`状态 / 削韧 +${Math.round((artStatusMul(lv) - 1) * 100)}%`);
+    if (lv >= 9) parts.push(`暴击 +${Math.round(artCritBonus(lv) * 100)}%`);
+    return parts.join(" · ");
   }
 
   private artCardHtml(art: MartialArtSet, slot: Slot): string {
@@ -1080,6 +1116,8 @@ export class RPCPanels {
     const otherHand = slot === 0 ? "副手" : "主手";
     const hand = slot === 0 ? "主手" : "副手";
     const tierName = TIER_NAME[art.tier] ?? art.tier;
+    const lv = artLevelOf(art.id);
+    const cult = Math.floor(s.cultivationExp ?? 0);
 
     const skills = art.skills.map((m) => {
       const hk = moveHotkey(art, m);
@@ -1095,10 +1133,15 @@ export class RPCPanels {
     }).join("");
 
     let stateTag = "";
-    if (playable) stateTag = learned ? `<span class="art-state on">已习得</span>` : `<span class="art-state">未习得</span>`;
-    else stateTag = `<span class="art-state lock">预留 · 后续批次实装</span>`;
+    if (playable) {
+      stateTag = learned
+        ? `<span class="art-state on">已习得</span><span class="art-lv">第 ${lv}/${ART_LEVEL_MAX} 重</span>`
+        : `<span class="art-state">未习得</span>`;
+    } else stateTag = `<span class="art-state lock">预留 · 后续批次实装</span>`;
 
     let hint = "";
+    let lvBox = "";
+    let upBtn = "";
     if (!playable) {
       hint = art.hint ?? "招式将在后续批次实装";
     } else if (!learned) {
@@ -1108,6 +1151,29 @@ export class RPCPanels {
       } else {
         hint = art.hint ?? "";
       }
+    } else {
+      const cost = artUpgradeCost(lv);
+      const cur = this.artLevelSummary(lv);
+      let next = "";
+      if (cost) {
+        const milestone = lv + 1 === 3 ? " · 解锁【真气消耗 -15%】"
+          : lv + 1 === 6 ? " · 解锁【状态持续 / 削韧 +20%】"
+            : lv + 1 === 9 ? " · 解锁【大圆满：暴击率 +10%】" : "";
+        next = `下一重（第 ${lv + 1} 重）：${this.artLevelSummary(lv + 1)}${milestone}`;
+      }
+      const lackCult = cost ? cost.cultivation - cult : 0;
+      const lackCopper = cost ? cost.copper - s.copper : 0;
+      const afford = Boolean(cost && lackCult <= 0 && lackCopper <= 0);
+      hint = cost
+        ? (afford ? "" : lackCult > 0
+          ? `修为不足：升重需 ${cost.cultivation} 修为，当前 ${cult}（还差 ${lackCult}）`
+          : `铜钱不足：升重需 ${cost.copper} 铜钱，当前 ${s.copper}`)
+        : "已至第 9 重 · 大圆满";
+      lvBox = `<div class="art-level">
+        <div class="art-lv-row">${this.artLvPips(lv)}<span class="art-lv-cur">当前：${cur}</span></div>
+        ${next ? `<div class="art-lv-next">${next}</div>` : ""}
+      </div>`;
+      upBtn = `<button class="art-up" data-art-up="${art.id}" ${afford ? "" : "disabled"}>${cost ? `修炼升重（修为 ${cost.cultivation} · 铜钱 ${cost.copper}）` : "已至大圆满"}</button>`;
     }
 
     let actions = "";
@@ -1115,6 +1181,7 @@ export class RPCPanels {
       actions = `<div class="art-btns">
         <button class="art-equip ${isCurrent ? "on" : ""}" data-art="${art.id}" data-bind="cur">${isCurrent ? "当前生效中" : `设为当前${hand}`}</button>
         <button class="art-mini ${boundHere && !isCurrent ? "on" : ""}" data-art="${art.id}" data-bind="other">绑到${otherHand}</button>
+        ${upBtn}
       </div>`;
     } else if (playable) {
       actions = `<div class="art-btns"><span class="art-locked">未习得</span></div>`;
@@ -1128,11 +1195,99 @@ export class RPCPanels {
           <div class="art-name">《${art.name}》<span class="tier ${art.tier}">${tierName}</span><span class="art-weapon">${weaponNames(art)}</span>${stateTag}</div>
           <div class="art-motto">${art.motto}${playable ? ` · 共 ${art.skills.length} 招` : ""}</div>
           ${hint ? `<div class="art-hint">${hint}</div>` : ""}
+          ${lvBox}
         </div>
         ${actions}
       </div>
       ${playable ? `<div class="art-moves">${skills}</div>` : ""}
     </div>`;
+  }
+
+  /* ---------------- 内功心法卡片 ---------------- */
+  private internalCardHtml(x: InternalArtDef, cult: number, activeId: string): string {
+    const s = rpgStore.getState();
+    const learned = internalLayer(s, x.id) > 0;
+    const layer = learned ? internalLayer(s, x.id) : 0;
+    const active = activeId === x.id;
+    const cost = learned ? internalUpgradeCost(layer) : null;
+    const lack = cost !== null ? cost - cult : 0;
+    const afford = learned && cost !== null && lack <= 0;
+    const schoolName = x.schoolId === "none" ? "通用" : (SCHOOL_NAME[x.schoolId] ?? x.schoolId);
+    const bonus = internalBonusLines(x, layer).join("　");
+    const hint = learned
+      ? (cost !== null
+        ? `下一层：第 ${layer + 1} 层需修为 ${cost}${lack > 0 ? `（修为不足，还差 ${lack}）` : ""}`
+        : `已修至第 ${INTERNAL_MAX} 层 · 圆满`)
+      : x.source;
+    return `<div class="art-card internal-card ${active ? "equipped usable" : ""} ${learned ? "" : "reserved"}">
+      <div class="art-top">
+        <div>
+          <div class="art-name">《${x.name}》<span class="tier ${x.schoolId === "none" ? "basic" : "advanced"}">${schoolName}</span>
+            ${learned ? `<span class="art-state on">已习得</span><span class="art-lv">第 ${layer}/${INTERNAL_MAX} 层</span>` : `<span class="art-state">未习得</span>`}
+            ${active ? `<span class="art-state on">运行中</span>` : ""}</div>
+          <div class="art-motto">${x.motto}</div>
+          <div class="art-bonus">常驻：${bonus}</div>
+          <div class="art-passive">被动：${x.passive}</div>
+          <div class="art-hint">${hint}</div>
+          ${learned ? this.artLvPips(layer) : ""}
+        </div>
+        <div class="art-btns">
+          ${learned
+            ? `<button class="art-equip ${active ? "on" : ""}" data-internal-run="${x.id}" ${active ? "disabled" : ""}>${active ? "运行中" : "运行此内功"}</button>
+               <button class="art-up" data-internal-up="${x.id}" ${afford ? "" : "disabled"}>${cost === null ? "已圆满" : `修炼提升（修为 ${cost}）`}</button>`
+            : `<span class="art-locked">${x.schoolId === "none" ? "初始赠送" : `拜入${schoolName}习得`}</span>`}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  private internalListHtml(): string {
+    const s = rpgStore.getState();
+    const ia = activeInternal(s);
+    const cult = Math.floor(s.cultivationExp ?? 0);
+    const cards = INTERNAL_ARTS.map((x) => this.internalCardHtml(x, cult, ia?.def.id ?? "")).join("");
+    return `
+      <div class="arts-status">当前运行 <b>《${ia?.def.name ?? "无"}》</b>${ia ? ` · 第 ${ia.layer}/${INTERNAL_MAX} 层` : ""}　修为 <b>${cult}</b></div>
+      <div class="arts-list">${cards}</div>`;
+  }
+
+  private bindInternalEvents() {
+    this.artsEl.querySelectorAll<HTMLButtonElement>("[data-internal-run]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const res = activateInternalArt(btn.dataset.internalRun!);
+        if (!res.ok) {
+          this.game.toast(res.reason ?? "无法运行内功");
+          return;
+        }
+        const def = INTERNAL_ARTS.find((x) => x.id === res.id);
+        this.game.player.refreshStats();
+        this.game.audio.pickup(3);
+        this.game.toast(`运行内功 · 《${def?.name}》第 ${res.layer} 层`);
+        this.game.effects.ring(this.game.player.pos, 0.4, 2.4, def?.color ?? 0xffd166, 0.6);
+        this.renderArts();
+        this.syncHud();
+        this.game.autosave();
+      });
+    });
+    this.artsEl.querySelectorAll<HTMLButtonElement>("[data-internal-up]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.internalUp!;
+        const res = upgradeInternalArt(id);
+        if (!res.ok) {
+          this.game.toast(res.reason ?? "修炼失败");
+          this.renderArts();
+          return;
+        }
+        const def = INTERNAL_ARTS.find((x) => x.id === id);
+        this.game.player.refreshStats();
+        this.game.audio.pickup(4);
+        this.game.toast(`内功精进 · 《${def?.name}》第 ${res.layer}/${INTERNAL_MAX} 层`);
+        this.game.effects.ring(this.game.player.pos, 0.5, 3.0, def?.color ?? 0xffd166, 0.8);
+        this.renderArts();
+        this.syncHud();
+        this.game.autosave();
+      });
+    });
   }
 
   renderArts() {
@@ -1144,31 +1299,61 @@ export class RPCPanels {
     const curArt = artForSlot(slot, weaponId);
     const sc = schoolDef(s.schoolId);
 
-    const tabs: { id: SchoolId; name: string; motto: string }[] = [
-      { id: "none", name: "散人", motto: "无门派 / 古谱" },
-      ...SCHOOLS.map((x) => ({ id: x.id as SchoolId, name: x.name, motto: x.motto })),
-    ];
-    const tabHtml = tabs.map((sc2) => `
-      <button class="art-tab ${sc2.id === this.artsSchool ? "on" : ""}" data-school="${sc2.id}">
-        ${sc2.name}<span>${sc2.motto}</span>
-      </button>`).join("");
+    const modeHtml = `<div class="art-modes">
+      <button class="art-mode ${this.artsMode === "arts" ? "on" : ""}" data-mode="arts">武学套路</button>
+      <button class="art-mode ${this.artsMode === "internal" ? "on" : ""}" data-mode="internal">内功心法</button>
+    </div>`;
 
-    const cards = artsOfSchool(this.artsSchool).map((art) => this.artCardHtml(art, slot)).join("");
-    const schoolMeta = schoolDef(this.artsSchool);
-    const schoolNote = schoolMeta
-      ? `${SCHOOL_NAME[schoolMeta.id]}：入门《${schoolMeta.starterArtIds.map((id) => ART_BY_ID[id]?.name).join("》《")}》；镇派《${ART_BY_ID[schoolMeta.supremeArtId ?? ""]?.name ?? "—"}》${ART_BY_ID[schoolMeta.supremeArtId ?? ""]?.playable === false ? "（预留）" : `（声望 ${schoolMeta.repThreshold} 解锁）`}。在青溪村 / 天工城寻门派接引人拜师或判师。`
-      : "散人无门无派，凭《江湖粗浅功》行走江湖；古谱武学需集齐残卷（野外奇遇 / 黑风寨主 / 枯荣禅师）。";
+    let body = "";
+    let foot = "";
+    if (this.artsMode === "internal") {
+      body = this.internalListHtml();
+      foot = `<div class="hintline">内功同时只能运行 1 套：常驻加成随层数成长，被动效果立即生效；拜入八大门派可习得本门内功（判师后已学内功保留），晋升内功消耗修为。修为来源：击杀（敌人经验 60%）、任务 / 悬赏 / 奇遇、木桩练功。</div>`;
+    } else {
+      const tabs: { id: SchoolId; name: string; motto: string }[] = [
+        { id: "none", name: "散人", motto: "无门派 / 古谱" },
+        ...SCHOOLS.map((x) => ({ id: x.id as SchoolId, name: x.name, motto: x.motto })),
+      ];
+      const tabHtml = tabs.map((sc2) => `
+        <button class="art-tab ${sc2.id === this.artsSchool ? "on" : ""}" data-school="${sc2.id}">
+          ${sc2.name}<span>${sc2.motto}</span>
+        </button>`).join("");
 
-    const status = `当前${hand}「${weaponKind}」· 生效 <b>《${curArt?.name ?? "无"}》</b>` +
-      (sc ? `　门派 <b>${sc.name}</b> · 声望 ${s.schoolReputation}/${sc.repThreshold}` : "　无门派散人");
+      const cards = artsOfSchool(this.artsSchool).map((art) => this.artCardHtml(art, slot)).join("");
+      const schoolMeta = schoolDef(this.artsSchool);
+      const schoolNote = schoolMeta
+        ? `${SCHOOL_NAME[schoolMeta.id]}：入门《${schoolMeta.starterArtIds.map((id) => ART_BY_ID[id]?.name).join("》《")}》；镇派《${ART_BY_ID[schoolMeta.supremeArtId ?? ""]?.name ?? "—"}》${ART_BY_ID[schoolMeta.supremeArtId ?? ""]?.playable === false ? "（预留）" : `（声望 ${schoolMeta.repThreshold} 解锁）`}。在青溪村 / 天工城寻门派接引人拜师或判师。`
+        : "散人无门无派，凭《江湖粗浅功》行走江湖；古谱武学需集齐残卷（野外奇遇 / 黑风寨主 / 枯荣禅师）。";
+
+      const status = `当前${hand}「${weaponKind}」· 生效 <b>《${curArt?.name ?? "无"}》</b>` +
+        (sc ? `　门派 <b>${sc.name}</b> · 声望 ${s.schoolReputation}/${sc.repThreshold}` : "　无门派散人") +
+        `　修为 <b>${Math.floor(s.cultivationExp ?? 0)}</b>`;
+
+      body = `
+        <div class="art-tabs">${tabHtml}</div>
+        <div class="arts-status">${status}</div>
+        <div class="arts-schoolnote">${schoolNote}</div>
+        <div class="arts-list">${cards || `<div class="art-empty">此门派暂无收录套路</div>`}</div>`;
+      foot = `<div class="hintline">LMB 基础招 · RMB 收尾/镇派大招 · Q / E / G / X / Z / V 为中间招式；主副手各绑一套，兵器不符时自动回落《江湖粗浅功》。升重（1~9 重）：伤害 +8%/重 · 冷却 -2%/重（最多 -16%）· 3 重真气 -15% · 6 重状态持续与削韧 +20% · 9 重大圆满暴击 +10%。</div>`;
+    }
 
     this.artsEl.innerHTML = `
-      <h2>武 学 套 路 <small>K 关闭 · 八大门派 / 散人 / 古谱</small></h2>
-      <div class="art-tabs">${tabHtml}</div>
-      <div class="arts-status">${status}</div>
-      <div class="arts-schoolnote">${schoolNote}</div>
-      <div class="arts-list">${cards || `<div class="art-empty">此门派暂无收录套路</div>`}</div>
-      <div class="hintline">LMB 基础招 · RMB 收尾/镇派大招 · Q / E / G / X / Z / V 为中间招式；主副手各绑一套，兵器不符时自动回落《江湖粗浅功》</div>`;
+      <h2>武 学 套 路 <small>K 关闭 · 武学套路 / 内功心法</small></h2>
+      ${modeHtml}
+      ${body}
+      ${foot}`;
+
+    this.artsEl.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this.artsMode = btn.dataset.mode as "arts" | "internal";
+        this.renderArts();
+      });
+    });
+
+    if (this.artsMode === "internal") {
+      this.bindInternalEvents();
+      return;
+    }
 
     this.artsEl.querySelectorAll<HTMLButtonElement>("[data-school]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1194,6 +1379,24 @@ export class RPCPanels {
         this.game.effects.ring(this.game.player.pos, 0.4, 2.4, art.color, 0.6);
         this.renderArts();
         this.game.ui.syncArtBar?.();
+        this.game.autosave();
+      });
+    });
+    this.artsEl.querySelectorAll<HTMLButtonElement>("[data-art-up]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.artUp as ArtId;
+        const res = artLevelUp(id);
+        const art = ART_BY_ID[id];
+        if (!res.ok) {
+          this.game.toast(res.reason ?? "升重失败");
+          this.renderArts();
+          return;
+        }
+        this.game.audio.pickup(4);
+        this.game.toast(`武学精进 ·《${art?.name}》第 ${res.level}/${ART_LEVEL_MAX} 重`);
+        this.game.effects.ring(this.game.player.pos, 0.5, 2.8, art?.color ?? 0xffd166, 0.8);
+        this.renderArts();
+        this.syncHud();
         this.game.autosave();
       });
     });
@@ -1244,10 +1447,12 @@ export class RPCPanels {
       .map((a) => `《${a!.name}》（${weaponNames(a!)}）`)
       .join("、");
     const sup = def.supremeArtId ? ART_BY_ID[def.supremeArtId] : null;
+    const internalDef = INTERNAL_ARTS.find((x) => x.id === schoolInternalArtId(schoolId));
     this.dialogue(
       `拜入 · ${def.name}`,
       `${def.name}：${def.motto}。<br>入门武学：${starter}<br>` +
         (sup ? `镇派武学：${sup.playable === false ? `《${sup.name}》（预留，后续开放）` : `《${sup.name}》（声望 ${def.repThreshold} 自动领悟）`}` : "") +
+        (internalDef ? `<br>门派内功：《${internalDef.name}》（拜师即传授，可在 K 面板内功页签运行 / 修炼）` : "") +
         `<br>是否拜师？`,
       [
         {
@@ -1270,7 +1475,8 @@ export class RPCPanels {
               const need = weaponNames(ART_BY_ID[learnedIds[0]]);
               extra = `（需持${need}施展，可在行囊换兵）`;
             }
-            this.game.toast(`拜入${def.name} · 习得${names || "本门武学"}${extra}（按 K 查看套路）`);
+            const internalName = res.internal ? INTERNAL_ARTS.find((x) => x.id === res.internal)?.name : null;
+            this.game.toast(`拜入${def.name} · 习得${names || "本门武学"}${extra}${internalName ? ` · 内功《${internalName}》` : ""}（按 K 查看套路 / 内功）`);
             this.game.ui.syncArtBar?.();
             this.panelsSyncNow();
           },
@@ -1298,7 +1504,7 @@ export class RPCPanels {
       "判师",
       `脱离 <b>${cur.name}</b> 需缴纳 <b>${BETRAY_COST}</b> 铜钱安家费：<br>` +
         `· 门派声望清零；基础 / 进阶 / 古谱武学保留；<br>` +
-        `· 镇派武学将被师门收回${supNames ? `（${supNames}）` : ""}，重归师门或他派需重新累积声望。` +
+        `· 镇派武学将被师门收回${supNames ? `（${supNames}）` : ""}，重归师门或他派需重新累积声望；<br>· 已学会的内功予以保留。` +
         (directSwitch ? "<br>判师后可直接改投他派。" : "") +
         `<br>确认判师？`,
       [

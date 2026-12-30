@@ -11,8 +11,13 @@ import type { Enemy, HitOpts } from "./combat";
 import { clamp, inRect, inSector, pointToSegmentDist, rand, TAU } from "./mathx";
 import { createStroke } from "./effects";
 import { T } from "./skills";
-import { artCdLeft, artForSlot, artKey, setArtCd } from "./arts";
+import {
+  artCdLeft, artCdMul, artCritBonus, artDmgMul, artForSlot, artKey, artLevelOf, artQiCost, artStatusMul,
+  reduceArtCds, setArtCd,
+} from "./arts";
 import { gameStore } from "./items";
+import { rpgStore } from "./rpg";
+import { JUNZITANG_CD_CUT, JUNZITANG_SWAP_MUL, activeInternal } from "./InternalArtsConfig";
 import {
   activeMoves, basicMove, ultimateMove,
   type ArtDef, type ArtMove, type HitShape,
@@ -36,6 +41,10 @@ interface HitFlags {
   colorOverride?: number;
   /** 额外倍率（对浮空/流血增伤等） */
   extraMul?: number;
+  /** 套路 9 重：暴击率额外加成 */
+  artCrit?: number;
+  /** 套路 6 重：状态持续 / 削韧倍率 */
+  statusMul?: number;
 }
 
 /* ---------------- 单次伤害结算 ---------------- */
@@ -59,8 +68,9 @@ function applyDamage(game: Game, move: ArtMove, e: Enemy, mult: number, snowMul:
   const moveBleed =
     move.bleed && (move.bleedChance === undefined || Math.random() < move.bleedChance) ? move.bleed : undefined;
   const bleed = moveBleed ?? (venom ? 1 : undefined);
-  const critBonus = venom ? p.artVenomCrit ?? 0.2 : 0;
+  const critBonus = (venom ? p.artVenomCrit ?? 0.2 : 0) + (flags.artCrit ?? 0);
   const crit = move.forceCrit || (game.rollCrit ? game.rollCrit(e, critBonus) : false);
+  const sm = flags.statusMul ?? 1;
 
   game.enemies.damage(e, dmg, {
     crit,
@@ -72,6 +82,9 @@ function applyDamage(game: Game, move: ArtMove, e: Enemy, mult: number, snowMul:
     bleed,
     armorBreak: move.armorBreak,
     poise: move.poise,
+    // 6 重：状态持续 +20%、削韧 +20%；降龙心法需要知道是否「重击/击飞技」
+    statusMul: sm !== 1 ? sm : undefined,
+    heavy: Boolean(move.knockup) || (move.poise ?? 0) >= 30,
     pull: flags.pullTo && move.pull ? { to: flags.pullTo, force: move.pull } : undefined,
     color: flags.colorOverride ?? move.color,
     shake: move.shake,
@@ -116,7 +129,10 @@ function inShape(e: Enemy, shape: HitShape, ox: number, oz: number, dx: number, 
 
 function hitByShape(
   game: Game, move: ArtMove, origin: THREE.Vector3, facing: number, shape: HitShape,
-  o: { snowMul: number; allowControl: boolean; pullTo?: THREE.Vector3; extraMul?: number; once?: Set<Enemy> }
+  o: {
+    snowMul: number; allowControl: boolean; pullTo?: THREE.Vector3; extraMul?: number; once?: Set<Enemy>;
+    artCrit?: number; statusMul?: number;
+  }
 ): Enemy[] {
   const dx = Math.sin(facing), dz = Math.cos(facing);
   const cx = origin.x + dx * (shape.offset ?? 0), cz = origin.z + dz * (shape.offset ?? 0);
@@ -135,6 +151,7 @@ function hitByShape(
     }
     applyDamage(game, move, e, move.mult, o.snowMul, {
       allowControl: o.allowControl, knockDir: dir, pullTo: o.pullTo, extraMul: o.extraMul,
+      artCrit: o.artCrit, statusMul: o.statusMul,
     });
     out.push(e);
   }
@@ -143,7 +160,7 @@ function hitByShape(
 
 function hitSegment(
   game: Game, move: ArtMove, a: THREE.Vector3, b: THREE.Vector3, halfWidth: number,
-  snowMul: number, facing: number
+  snowMul: number, facing: number, mods?: { artCrit?: number; statusMul?: number }
 ): number {
   const dir = new THREE.Vector3(b.x - a.x, 0, b.z - a.z);
   if (dir.lengthSq() < 1e-6) dir.copy(facingDir(facing));
@@ -151,7 +168,9 @@ function hitSegment(
   let n = 0;
   for (const e of game.enemies.alive()) {
     if (pointToSegmentDist(e.pos, a, b) <= halfWidth + e.radius) {
-      applyDamage(game, move, e, move.mult, snowMul, { allowControl: true, knockDir: dir });
+      applyDamage(game, move, e, move.mult, snowMul, {
+        allowControl: true, knockDir: dir, artCrit: mods?.artCrit, statusMul: mods?.statusMul,
+      });
       n++;
     }
   }
@@ -438,7 +457,12 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
   const fast = opts.fastMul ?? 1;
   const damaging = move.pattern !== "buff";
   const snow = damaging ? game.consumeSnowStrike?.() ?? false : false;
-  const snowMul = snow ? p.snowDmg ?? 1 : 1;
+  // 套路重数（1~9 重）：伤害倍率折进 snowMul（乘区与 T() 同口径），状态/暴击加成通过 mods 传递
+  const lv = artLevelOf(art.id);
+  const artCrit = artCritBonus(lv);
+  const statusMul = artStatusMul(lv);
+  const mods = { artCrit, statusMul };
+  const snowMul = (snow ? p.snowDmg ?? 1 : 1) * artDmgMul(lv);
 
   const hits = Math.max(1, move.hits ?? 1);
   const interval = move.interval ?? 0.1;
@@ -469,7 +493,7 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
     const origin = p.pos.clone();
     const allowControl = !move.endControl || last;
     emitStrikeFx(game, move, origin, facing, hitIdx);
-    hitByShape(game, move, origin, facing, move.shape, { snowMul, allowControl });
+    hitByShape(game, move, origin, facing, move.shape, { snowMul, allowControl, ...mods });
     if (move.style === "petal" && hitIdx > 0) {
       game.effects?.spark?.(origin.clone().addScaledVector(facingDir(facing), 1.4).setY((origin.y ?? 0) + 1.1), 8, 0xffc0d8, 5, 1.2, 1.0, 6);
     }
@@ -507,7 +531,7 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
           const shape = center ? { ...move.shape, offset: 0 } : move.shape;
           fxField(game, move, origin, facing, i, hits);
           const pullTo = move.pull ? origin.clone() : undefined;
-          hitByShape(game, move, origin, facing, shape, { snowMul, allowControl: true, pullTo });
+          hitByShape(game, move, origin, facing, shape, { snowMul, allowControl: true, pullTo, ...mods });
         });
       }
       break;
@@ -530,7 +554,7 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
         p.pos.copy(dest);
         p.pos.y = groundY(game, dest.x, dest.z);
         fxBurst(game, move, dest, facing, move.kind === "ultimate");
-        hitByShape(game, move, dest, facing, { ...move.shape, kind: "circle", offset: 0 }, { snowMul, allowControl: true });
+        hitByShape(game, move, dest, facing, { ...move.shape, kind: "circle", offset: 0 }, { snowMul, allowControl: true, ...mods });
         if (move.shake) game.screenShake?.(move.shake);
         game.audio?.ultimate?.(move.kind === "ultimate" ? "blast" : "slash");
       });
@@ -561,7 +585,7 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
         const b = dest.clone().addScaledVector(dir, 0.8);
         game.scheduler.after(0.06, () => {
           if (p.dead) return;
-          hitSegment(game, move, a, b, move.shape.width ?? 0.8, snowMul, facing);
+          hitSegment(game, move, a, b, move.shape.width ?? 0.8, snowMul, facing, mods);
           fxRect(game, { ...move, shape: { kind: "rect", range: Math.hypot(b.x - a.x, b.z - a.z), width: move.shape.width ?? 0.8 } }, a, facing);
         });
       } else if (hitAt === "origin") {
@@ -570,7 +594,7 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
         game.scheduler.after(0.05, () => {
           if (p.dead) return;
           fxCircle(game, move, center, facing, 0);
-          hitByShape(game, move, center, facing, { ...move.shape, kind: "circle", offset: 0 }, { snowMul, allowControl: true });
+          hitByShape(game, move, center, facing, { ...move.shape, kind: "circle", offset: 0 }, { snowMul, allowControl: true, ...mods });
         });
       } else {
         game.scheduler.after(dashDur + 0.02, () => {
@@ -578,7 +602,7 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
           const o = dest.clone();
           o.y = groundY(game, dest.x, dest.z);
           emitStrikeFx(game, move, o, facing, 0);
-          hitByShape(game, move, o, facing, move.shape, { snowMul, allowControl: true });
+          hitByShape(game, move, o, facing, move.shape, { snowMul, allowControl: true, ...mods });
         });
       }
       game.audio?.slash?.(0.9, 1.5);
@@ -627,7 +651,7 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
         if (p.dead) return;
         const o = p.pos.clone();
         emitStrikeFx(game, move, o, face, 0);
-        hitByShape(game, move, o, face, move.shape, { snowMul, allowControl: true });
+        hitByShape(game, move, o, face, move.shape, { snowMul, allowControl: true, ...mods });
         if (move.forceCrit) game.screenShake?.(0.22);
       });
       game.audio?.slash?.(1.0, 1.6);
@@ -667,7 +691,7 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
           );
           game.effects?.cross?.(ep, facing, move.accent ?? move.color, 1.25);
         }
-        hitByShape(game, move, origin, facing, move.shape, { snowMul, allowControl: true, pullTo: to });
+        hitByShape(game, move, origin, facing, move.shape, { snowMul, allowControl: true, pullTo: to, ...mods });
       });
       game.audio?.slash?.(1.1, 1.0);
       break;
@@ -709,7 +733,9 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
             if (once.has(e)) continue;
             if (Math.hypot(e.pos.x - center.x, e.pos.z - center.z) > radius + e.radius) continue;
             once.add(e);
-            applyDamage(game, move, e, move.mult, snowMul, { allowControl: true, knockDir: dir });
+            applyDamage(game, move, e, move.mult, snowMul, {
+              allowControl: true, knockDir: dir, artCrit: mods.artCrit, statusMul: mods.statusMul,
+            });
             game.effects?.ring?.(e.pos.clone().setY(enemyY(game, e) + 1.0), 0.3, 2.0, color, 0.35);
           }
           if (Math.random() < dt * 40) game.effects?.spark?.(center.clone(), 2, accent, 4, 0.4, 0.9);
@@ -753,6 +779,7 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
           if (move.armorBreak) extra.armorBreak = move.armorBreak;
           if (move.poise) extra.poise = move.poise;
           if (move.forceCrit) extra.forceCrit = true;
+          if (statusMul !== 1) extra.statusMul = statusMul; // 6 重：状态持续 +20%
           // 命中回调：火花 + 滞留旋风镖的多段切割
           const onHit = (e: Enemy) => {
             game.effects?.spark?.(e.pos.clone().setY(enemyY(game, e) + 1.1), 5, move.accent ?? move.color, 5, 0.6, 0.9);
@@ -767,11 +794,11 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
                 game.effects?.ring?.(c, 0.3, 2.4, move.color, 0.3);
                 game.effects?.sweep?.(c, facing + k * 1.15, 2.4, 3.8, move.accent ?? move.color, 0.24, k % 2 ? 0.16 : -0.16);
                 game.effects?.cross?.(c.clone().setY((c.y ?? 0) + 1.15), facing + k * 0.6, move.accent ?? move.color, 1.25);
-                hitByShape(game, move, c, facing, cut, { snowMul, allowControl: true });
+                hitByShape(game, move, c, facing, cut, { snowMul, allowControl: true, ...mods });
               });
             }
           };
-          const proj = game.projectiles?.spawnShuriken(from, dir, speed, dmg, onHit, extra);
+          const proj = game.projectiles?.spawnShuriken(from, dir, speed, dmg, onHit, extra, artCrit);
           if (proj && move.pierce) proj.pierce = Math.max(proj.pierce ?? 0, move.pierce);
           game.effects?.ring?.(new THREE.Vector3(p.pos.x, (p.pos.y ?? 0) + 1.05, p.pos.z), 0.12, move.whirl ? 1.3 : 0.75, move.color, 0.2);
           game.effects?.spark?.(from, move.whirl ? 10 : 4, move.accent ?? move.color, move.whirl ? 6 : 4, 0.3, 0.8);
@@ -870,7 +897,7 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
           const edge = new THREE.Vector3(center.x + Math.cos(a) * move.shape.range * 0.55, center.y, center.z + Math.sin(a) * move.shape.range * 0.55);
           game.effects?.slashLine?.(edge.clone().setY(center.y + 0.1), edge.clone().setY(center.y + 5.2), k % 2 ? accent : color, 0.4);
         }
-        hitByShape(game, move, center, facing, { ...move.shape, kind: "circle", offset: 0 }, { snowMul, allowControl: true });
+        hitByShape(game, move, center, facing, { ...move.shape, kind: "circle", offset: 0 }, { snowMul, allowControl: true, ...mods });
         game.screenShake?.(move.shake ?? 0.9);
         game.audio?.ultimate?.("blast");
       });
@@ -903,7 +930,7 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
           move.accent ?? move.color, 0.32
         );
         game.effects?.sweep?.(from, facing, Math.hypot(end.x - from.x, end.z - from.z), 0.22, move.color, 0.26);
-        hitSegment(game, move, from, end, move.shape.width ?? 0.85, snowMul, facing);
+        hitSegment(game, move, from, end, move.shape.width ?? 0.85, snowMul, facing, mods);
         game.screenShake?.(0.2);
       });
       break;
@@ -986,7 +1013,7 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
           game.effects?.sweep?.(origin, facing + (i % 2 ? 0.12 : -0.12), move.shape.range, move.shape.arc ?? 0.95, color, 0.34, i % 2 ? -0.14 : 0.18);
           game.effects?.seal?.(origin, 2.6, accent, 0.4);
           game.effects?.spark?.(new THREE.Vector3(origin.x + dx * 4.2, oy + 1.0, origin.z + dz * 4.2), 14, color, 8, 0.6, 1.2);
-          hitByShape(game, move, origin, facing, move.shape, { snowMul, allowControl: true });
+          hitByShape(game, move, origin, facing, move.shape, { snowMul, allowControl: true, ...mods });
           void last;
         });
       }
@@ -1006,6 +1033,15 @@ function centreAdd(v: THREE.Vector3, d: THREE.Vector3, step: number): void {
  *  对外接口
  * ===================================================================== */
 
+/** 明玉功：连携 / 换兵式触发时，本次伤害额外 +20%，并缩短全部招式冷却 1 秒 */
+function withJunzitang(game: Game, mul: number): number {
+  const ia = activeInternal(rpgStore.getState());
+  if (ia?.def.id !== "internal_junzitang") return mul;
+  reduceArtCds(game, JUNZITANG_CD_CUT);
+  game.toast?.("明玉功 · 换兵式");
+  return mul * JUNZITANG_SWAP_MUL;
+}
+
 /**
  * 普攻入口：当前兵器有生效套路时接管普攻。
  * @returns null 表示没有生效套路（调用方继续跑兵器普攻）；0 表示被套路接管但当前不能出手；>0 为本次普攻冷却
@@ -1020,14 +1056,14 @@ export function castArtBasic(game: Game): number | null {
   // 与兵器普攻同一套起手：转向 → 连携判定 → 踏雪窗口
   p.facing = game.aimAngle;
   const chain = game.combo?.onAttack(game, false);
-  if (chain?.chained) game.applyChainMul((chain.mul ?? 1) + (chain.stacks ?? 0) * 0.08);
+  if (chain?.chained) game.applyChainMul(withJunzitang(game, (chain.mul ?? 1) + (chain.stacks ?? 0) * 0.08));
   game.comboTimer = 1.2;
   game.armSnow?.();
   // 连挥左右交替（延续近战手感）
   const side = game.comboSide ?? 1;
   game.comboSide = -side;
   performMove(game, art, move, { isBasic: true, fastMul: chain?.fast ?? 1, side });
-  return move.cd;
+  return move.cd * artCdMul(artLevelOf(art.id));
 }
 
 /**
@@ -1048,18 +1084,20 @@ export function castArtSlot(game: Game, slot: "ultimate" | number): boolean {
     game.toast?.(`${move.name} 调息中 ${left.toFixed(1)}s`);
     return true;
   }
-  if ((p.qi ?? 0) < move.qi) {
+  const lv = artLevelOf(art.id);
+  const qiCost = artQiCost(move.qi, lv); // 3 重起真气消耗 -15%
+  if ((p.qi ?? 0) < qiCost) {
     game.toast?.("真气不足");
     return true;
   }
-  p.qi -= move.qi;
-  setArtCd(game, key, move.cd);
+  p.qi -= qiCost;
+  setArtCd(game, key, move.cd * artCdMul(lv)); // 每重冷却 -2%（最多 -16%）
   p.facing = game.aimAngle ?? p.facing;
 
   // 换兵窗口内出招同样触发连携（大招按绝学口径，连携倍率更高）
   const isUlt = slot === "ultimate";
   const chain = game.combo?.onAttack(game, isUlt);
-  if (chain?.chained) game.applyChainMul((chain.mul ?? 1) + (chain.stacks ?? 0) * 0.08);
+  if (chain?.chained) game.applyChainMul(withJunzitang(game, (chain.mul ?? 1) + (chain.stacks ?? 0) * 0.08));
 
   if (isUlt) {
     p.invuln = Math.max(p.invuln ?? 0, 0.32);

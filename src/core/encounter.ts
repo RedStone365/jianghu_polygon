@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type { Game } from "./game";
 import { LP } from "./meshFactory";
 import { rand, TAU, terrainHeight } from "./mathx";
-import { addCopper, addExp, addMaterial, rpgStore } from "./rpg";
+import { addCopper, addCultivation, addExp, addMaterial, rpgStore } from "./rpg";
 import { codexEncounter } from "./codex";
 import { bountyEvent } from "./bounty";
 import { tryScrollDrop } from "./school";
@@ -36,6 +36,8 @@ interface Active {
 
 const LIFETIME = 120;
 const INTERACT_R = 2.6;
+/** 完成一次奇遇的固定修为奖励 */
+export const ENCOUNTER_CULTIVATION = 200;
 
 /** 金色罗盘光柱：远景可见的奇遇标记 */
 function createBeacon(color: number) {
@@ -232,10 +234,13 @@ export class EncounterSystem {
   }
 
   private dispose(a: Active) {
-    // 完成的奇遇计入图鉴与悬赏
+    // 完成的奇遇计入图鉴与悬赏，并奖励固定修为
     if (a.resolved) {
       codexEncounter(a.type);
       bountyEvent("encounter");
+      addCultivation(ENCOUNTER_CULTIVATION);
+      this.game.toast(`奇遇完成 · 修为 +${ENCOUNTER_CULTIVATION}`);
+      this.game.showDamage(this.game.player.pos.clone().setY(2.3), `+${ENCOUNTER_CULTIVATION} 修为`, "cult");
       // 野外奇遇有 25% 概率给一张古谱残卷
       const drop = tryScrollDrop(0.25);
       if (drop) {

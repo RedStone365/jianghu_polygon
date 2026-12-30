@@ -22,12 +22,13 @@ import {
 import { WEAPONS, RARITY, type WeaponId, type Rarity } from "./palette";
 import { swapWeapon } from "./skills";
 import { castArtBasic, castArtSlot, castArtUltimate } from "./artSkills";
-import { resetArtCds, tickArts } from "./arts";
+import { reduceArtCds, resetArtCds, tickArts } from "./arts";
+import { JUNZITANG_CD_CUT, activeInternal } from "./InternalArtsConfig";
 import { createArrowGeometry, createShurikenGeometry, createClawHeadGeometry } from "./meshFactory";
 import { clamp, damp, rand, terrainHeight, TAU } from "./mathx";
 import {
-  addExp, applySave, clearMirror, clearSave, migrateSave, newGameState, readMirror, rpgStore,
-  saveGame, saveMirror, questKill, sceneName,
+  addCultivation, addExp, applySave, clearMirror, clearSave, cultivationFromKill, migrateSave, newGameState,
+  readMirror, rpgStore, saveGame, saveMirror, questKill, sceneName,
   type QuestTarget, type SaveData,
 } from "./rpg";
 import { StunHalos } from "./status";
@@ -169,6 +170,10 @@ export class Game {
   pointerDowns = 0;
   attacks = 0;
   hits = 0;
+  /** 木桩练功：累计命中次数 / 修为奖励冷却 / 上次提示时间（防刷） */
+  trainHits = 0;
+  trainCd = 0;
+  trainToastT = -99;
   previewMode = false;
   outlineOn = true;
   private dbgT = 0;
@@ -327,6 +332,11 @@ export class Game {
         if (gameStore.getState().slots[slot] && slot !== this.player.activeSlot) {
           this.player.equip(slot);
           this.combo.onSwap(this);
+          // 明玉功：换兵时缩短 1 秒技能冷却（Tab 易武技的额外 20% 伤害与冷却缩短在 skills.swapWeapon 中）
+          if (activeInternal(rpgStore.getState())?.def.id === "internal_junzitang") {
+            reduceArtCds(this, JUNZITANG_CD_CUT);
+            this.showDamage(this.player.pos.clone().setY(2.15), "明玉功 · 换兵", "chain");
+          }
         }
       }
       if (k === "j") this.tryBasic();
@@ -377,12 +387,13 @@ export class Game {
       }
       if (k === "o" && import.meta.env.DEV) { this.encounters.debugSpawn(); }
       if (k === "u" && import.meta.env.DEV) {
-        // 调试：直升数级并回满
+        // 调试：直升数级、补修为并回满
         addExp(80000);
+        addCultivation(5000);
         this.player.refreshStats();
         this.player.hp = this.player.maxHp;
         this.player.qi = this.player.maxQi;
-        this.toast(`调试 · 直升 LV.${rpgStore.getState().level}`);
+        this.toast(`调试 · 直升 LV.${rpgStore.getState().level} · 修为 +5000`);
       }
       if (k === "y" && import.meta.env.DEV) {
         // 调试：补 3 点悟性，便于验证心法
@@ -580,6 +591,10 @@ export class Game {
     this.player.artGuardDr = 0;
     this.player.artPoiseT = 0;
     this.player.artVenomT = 0;
+    this.player.internalShieldT = 0;
+    this.player.emeiHealCd = 0;
+    this.trainHits = 0;
+    this.trainCd = 0;
     this.player.refreshStats();
     (this.player.rig.aura.material as THREE.Material).opacity = 0;
   }
@@ -835,12 +850,37 @@ export class Game {
     this.panels.syncHud();
   }
 
+  /* ---------------- 练功木桩：每 10 次命中给少量修为（短时防刷） ---------------- */
+  /** 木桩修为：每命中 10 次 +5 修为；20 秒内只结算一次，其余给调息提示 */
+  onDummyHit(_e: Enemy) {
+    this.trainHits++;
+    if (this.trainHits % 10 !== 0) return;
+    if (this.trainCd > 0) {
+      if (this.time - this.trainToastT > 3) {
+        this.trainToastT = this.time;
+        this.toast(`木桩调息中 · ${Math.ceil(this.trainCd)} 秒后可再得修为`);
+        this.showDamage(this.player.pos.clone().setY(2.25), "调息中", "resist");
+      }
+      return;
+    }
+    this.trainCd = 20;
+    addCultivation(5);
+    this.audio.pickup(2);
+    this.showDamage(this.player.pos.clone().setY(2.25), "+5 修为", "cult");
+    this.effects.ring(this.player.pos, 0.4, 2.0, 0xc9b8ff, 0.55);
+    this.toast("演武木桩 · 修为 +5（按 K 修炼升重）");
+  }
+
   /* ---------------- 掉落 / 击杀 ---------------- */
   onEnemyKilled(e: Enemy) {
     const lvl = e.level ?? 1;
     const exp = e.elite ? 40 + lvl * 20 : 12 + lvl * 8;
     const gained = addExp(exp);
     this.showDamage(e.pos.clone().setY(1.8), `+${exp} 经验`, "exp");
+    // 修为：约为该敌人经验值的 60%
+    const cult = cultivationFromKill(exp);
+    addCultivation(cult);
+    this.showDamage(e.pos.clone().setY(2.25), `+${cult} 修为`, "cult");
 
     if (gained > 0) {
       this.player.refreshStats();
@@ -1206,6 +1246,7 @@ export class Game {
     this.basicCd = Math.max(0, this.basicCd - dt);
     this.artCd = Math.max(0, this.artCd - dt);
     tickArts(this, dt);
+    if (this.trainCd > 0) this.trainCd = Math.max(0, this.trainCd - dt);
     this.trailTimer = Math.max(0, this.trailTimer - dt);
     this.chainSwing = Math.max(0, this.chainSwing - dt);
     if (this.comboTimer > 0) {

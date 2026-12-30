@@ -10,6 +10,10 @@ import { codexSeeAffixes, codexSeeWeapon } from "./codex";
 import { buffBonus } from "./buff";
 import { WEAPONS, type WeaponId } from "./palette";
 import { angleLerp, clamp, damp, lerp, smoothstep, TAU } from "./mathx";
+import {
+  EMEI_HEAL_CD, EMEI_HEAL_PCT, EMEI_LOW_HP, JUNZITANG_MSPEED, SHAOLIN_DR,
+  WUDANG_SHIELD_DR, WUDANG_SHIELD_DUR, activeInternal, wudangShieldChance,
+} from "./InternalArtsConfig";
 
 type AnimKind = "none" | "slash" | "swipe" | "thrust" | "shoot" | "slam" | "cast";
 
@@ -88,6 +92,9 @@ export class Player {
   artPoiseT = 0;
   artVenomT = 0;
   artVenomCrit = 0.2;
+  /** 内功临时状态：太极神功真气护盾剩余时间 / 玉女心经回春冷却 */
+  internalShieldT = 0;
+  emeiHealCd = 0;
 
   // 攻击动画
   anim: AnimKind = "none";
@@ -256,6 +263,9 @@ export class Player {
     this.stats.mspeed += bb.mspeed;
     // 武学套路增攻（叫花睡梦等）
     if (this.artAtkT > 0) this.stats.atkMul += this.artAtkMul;
+    // 内功被动：明玉功移速 +15%（其余常驻属性在 playerStats → augmentStats 结算；毒经流血加成在暴击/流血结算处）
+    const ia = activeInternal(rpgStore.getState());
+    if (ia?.def.id === "internal_junzitang") this.stats.mspeed += JUNZITANG_MSPEED;
     const mh = maxHpOf();
     const mq = maxQiOf();
     const dh = mh - this.maxHp;
@@ -328,7 +338,20 @@ export class Player {
     const def = this.stats.defense;
     // 武学套路护体（揽雀尾 / 如封似闭）：按比例减伤
     const guarded = this.artGuardT > 0 ? amount * (1 - this.artGuardDr) : amount;
-    const dmg = Math.max(1, Math.round(guarded * (20 / (20 + def))));
+    // 内功减伤：易筋经恒定 -15%；太极神功受击概率凝成 4 秒真气护盾（护盾期间 -15%）
+    const ia = activeInternal(rpgStore.getState());
+    let inc = 1;
+    if (ia?.def.id === "internal_wudang") {
+      if (this.internalShieldT <= 0 && Math.random() < wudangShieldChance(ia.layer)) {
+        this.internalShieldT = WUDANG_SHIELD_DUR;
+        this.game.effects?.ring?.(this.pos, 0.4, 2.0, 0x9fe8ff, 0.5);
+        this.game.showDamage?.(this.pos.clone().setY(2.2), "真气护盾", "qi");
+      }
+      if (this.internalShieldT > 0) inc *= 1 - WUDANG_SHIELD_DR;
+    } else if (ia?.def.id === "internal_shaolin") {
+      inc *= 1 - SHAOLIN_DR;
+    }
+    const dmg = Math.max(1, Math.round(guarded * inc * (20 / (20 + def))));
     this.hp -= dmg;
     this.invuln = 0.55;
     this.hurtT = 0;
@@ -428,8 +451,22 @@ export class Player {
     this.artGuardT = Math.max(0, this.artGuardT - dt);
     this.artPoiseT = Math.max(0, this.artPoiseT - dt);
     this.artVenomT = Math.max(0, this.artVenomT - dt);
+    this.internalShieldT = Math.max(0, this.internalShieldT - dt);
+    this.emeiHealCd = Math.max(0, this.emeiHealCd - dt);
     this.dashing = Math.max(0, this.dashing - dt);
     this.snowT = Math.max(0, this.snowT - dt);
+
+    // 玉女心经：气血低于 40% 时自动回复 15% 气血（冷却 30 秒）
+    {
+      const ia = activeInternal(rpgStore.getState());
+      if (ia?.def.id === "internal_emei" && this.emeiHealCd <= 0 && this.hp > 0 && this.hp < this.maxHp * EMEI_LOW_HP) {
+        this.emeiHealCd = EMEI_HEAL_CD;
+        this.heal(this.maxHp * EMEI_HEAL_PCT);
+        this.game.showDamage?.(this.pos.clone().setY(2.25), "玉女·回春", "heal");
+        this.game.effects?.ring?.(this.pos, 0.4, 2.2, 0xffc0d8, 0.6);
+        this.game.effects?.spark?.(this.pos.clone().setY(1.2), 14, 0xffc0d8, 6, 0.8, 1.1);
+      }
+    }
 
     // ---- 状态异常 ----
     this.status.update(dt, (d) => this.takeDot(d));

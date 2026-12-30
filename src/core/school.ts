@@ -7,6 +7,7 @@ import {
 } from "./SchoolsAndArtsConfig";
 import { rpgStore } from "./rpg";
 import { slotWeaponId } from "./arts";
+import { grantSchoolInternalArt } from "./internal";
 
 /** 判师安家费（铜钱） */
 export const BETRAY_COST = 100;
@@ -70,6 +71,8 @@ export interface JoinResult {
   learned?: string[];
   /** 自动绑定的槽位（0 主手 / 1 副手） */
   bound?: number[];
+  /** 本次新学会的门派内功 id */
+  internal?: string;
 }
 
 /** 拜入师门（仅无门派时可拜师；已有门派需先判师） */
@@ -93,6 +96,9 @@ export function joinSchool(schoolId: string): JoinResult {
   }
   rpgStore.setState({ schoolId, schoolReputation: 0, learnedArts: learned });
 
+  // 门派内功：拜师即传授（已学过则不再重复）
+  const internal = grantSchoolInternalArt(schoolId);
+
   // 原绑定为入门功法时，自动把门派套路挂到匹配的槽位
   const bound: number[] = [];
   for (const slot of [0, 1] as const) {
@@ -109,7 +115,7 @@ export function joinSchool(schoolId: string): JoinResult {
       bound.push(slot);
     }
   }
-  return { ok: true, learned: learnedNow, bound };
+  return { ok: true, learned: learnedNow, bound, internal: internal ?? undefined };
 }
 
 export interface LeaveResult {
@@ -124,6 +130,7 @@ export interface LeaveResult {
  * 判师：
  * - 支付 100 铜钱安家费，清空门派声望并回到无门派
  * - 基础 / 进阶 / 古谱武学保留；镇派武学被师门收回（需重新累积声望或日后以重金赎回）
+ * - 已学会的内功予以保留（v9）
  */
 export function leaveSchool(): LeaveResult {
   const s = rpgStore.getState();

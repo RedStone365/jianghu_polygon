@@ -1319,3 +1319,76 @@ kbd {
 .art-mini.on { color: #2b2418; border-color: rgba(184, 134, 60, 0.7); background: rgba(240, 226, 196, 0.85); }
 .art-locked { font-size: 11px; letter-spacing: 1px; color: #8b8375; padding: 6px 4px; }
 .art-empty { text-align: center; padding: 26px 0; color: #8b8375; font-size: 12px; letter-spacing: 2px; }
+
+
+/* ============ 修为 / 内功 / 武学升重（v9） ============ */
+.internal-line {
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: #3f3a30;
+  padding: 2px 8px;
+  background: rgba(242, 236, 222, 0.62);
+  border: 1px solid rgba(138, 110, 60, 0.35);
+  align-self: flex-start;
+  text-shadow: 0 1px 0 rgba(255, 250, 238, 0.5);
+}
+.internal-line b { color: #6a3f8a; font-weight: 700; letter-spacing: 1.5px; }
+.floater.cult { color: #c9b8ff; font-size: 15px; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85); }
+
+.art-modes { display: flex; gap: 8px; margin: 4px 0 10px; }
+.art-mode {
+  flex: 1;
+  padding: 7px 0;
+  font-family: var(--font-cn);
+  font-size: 13px;
+  letter-spacing: 4px;
+  color: #4a453c;
+  background: rgba(255, 252, 244, 0.55);
+  border: 1px solid rgba(36, 33, 29, 0.22);
+  cursor: pointer;
+}
+.art-mode.on {
+  color: #f7ecd2;
+  background: linear-gradient(180deg, #5a4420, #2e2110);
+  border-color: rgba(216, 166, 87, 0.7);
+}
+.art-mode:hover { border-color: rgba(184, 134, 60, 0.6); }
+
+.art-lv {
+  font-size: 10.5px;
+  letter-spacing: 1px;
+  padding: 1px 6px;
+  color: #6a3f12;
+  background: rgba(255, 226, 170, 0.75);
+  border: 1px solid rgba(184, 134, 60, 0.55);
+}
+.art-level { margin-top: 4px; display: flex; flex-direction: column; gap: 2px; }
+.art-lv-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.art-lv-cur { font-size: 11px; color: #5a5348; letter-spacing: 0.5px; }
+.art-lv-next { font-size: 10.5px; color: #3f6a55; line-height: 1.45; }
+.lv-pips { display: inline-flex; gap: 2px; margin-top: 4px; }
+.lv-pips i {
+  width: 9px;
+  height: 6px;
+  display: inline-block;
+  background: rgba(36, 33, 29, 0.16);
+  border: 1px solid rgba(36, 33, 29, 0.18);
+}
+.lv-pips i.on { background: linear-gradient(180deg, #f0c96a, #b8863c); border-color: rgba(138, 96, 36, 0.6); }
+
+.art-btns .art-up {
+  min-width: 118px;
+  padding: 5px 10px;
+  font-family: var(--font-cn);
+  font-size: 11px;
+  letter-spacing: 1.5px;
+  color: #3a2a12;
+  background: linear-gradient(180deg, #f0d79a, #cfa45a);
+  border: 1px solid rgba(138, 96, 36, 0.65);
+  cursor: pointer;
+}
+.art-btns .art-up:hover:not(:disabled) { filter: brightness(1.06); }
+.art-btns .art-up:disabled { opacity: 0.42; cursor: default; filter: grayscale(0.5); }
+
+.internal-card .art-bonus { margin-top: 4px; font-size: 11.5px; color: #3f5a48; line-height: 1.5; }
+.internal-card .art-passive { margin-top: 2px; font-size: 11.5px; color: #6a4a2a; line-height: 1.5; }

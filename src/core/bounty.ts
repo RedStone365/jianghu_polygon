@@ -1,4 +1,4 @@
-import { addCopper, addExp, addMaterial, rpgStore } from "./rpg";
+import { addCopper, addCultivation, addExp, addMaterial, rpgStore } from "./rpg";
 
 export type BountyKind = "kill" | "boss" | "encounter" | "forge";
 
@@ -7,6 +7,8 @@ export interface BountyReward {
   stones: number;
   exp: number;
   insight?: number;
+  /** 额外奖励的修为 */
+  cultivation?: number;
 }
 
 export interface BountyDef {
@@ -25,32 +27,32 @@ export const BOUNTIES: BountyDef[] = [
   {
     id: "b-bandit", name: "清剿山贼", desc: "讨伐 8 名荒郊山贼",
     kind: "kill", target: "bandit", need: 8,
-    reward: { copper: 120, stones: 2, exp: 200 },
+    reward: { copper: 120, stones: 2, exp: 200, cultivation: 100 },
   },
   {
     id: "b-wolf", name: "狼患未平", desc: "猎杀 6 头恶狼",
     kind: "kill", target: "wolf", need: 6,
-    reward: { copper: 150, stones: 2, exp: 260 },
+    reward: { copper: 150, stones: 2, exp: 260, cultivation: 120 },
   },
   {
     id: "b-brigand", name: "峡口截杀", desc: "击退 5 名黑风匪",
     kind: "kill", target: "brigand", need: 5,
-    reward: { copper: 220, stones: 3, exp: 380 },
+    reward: { copper: 220, stones: 3, exp: 380, cultivation: 180 },
   },
   {
     id: "b-boss", name: "寨主授首", desc: "击败黑风寨主",
     kind: "boss", target: "boss", need: 1,
-    reward: { copper: 800, stones: 15, exp: 1500, insight: 1 },
+    reward: { copper: 800, stones: 15, exp: 1500, insight: 1, cultivation: 500 },
   },
   {
     id: "b-encounter", name: "寻幽探秘", desc: "完成 2 次荒郊奇遇",
     kind: "encounter", need: 2,
-    reward: { copper: 300, stones: 4, exp: 500 },
+    reward: { copper: 300, stones: 4, exp: 500, cultivation: 220 },
   },
   {
     id: "b-forge", name: "铸兵有道", desc: "强化兵器 3 次",
     kind: "forge", need: 3,
-    reward: { copper: 180, stones: 2, exp: 150 },
+    reward: { copper: 180, stones: 2, exp: 150, cultivation: 100 },
   },
 ];
 
@@ -108,6 +110,7 @@ export function claimBounty(id: string): BountyDef | null {
   addCopper(def.reward.copper);
   addMaterial(def.reward.stones);
   addExp(def.reward.exp);
+  addCultivation(def.reward.cultivation ?? 0);
   rpgStore.setState({
     bountyClaimed: [...s.bountyClaimed, id],
     bountyActive: s.bountyActive.filter((x) => x !== id),

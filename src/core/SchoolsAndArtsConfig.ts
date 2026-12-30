@@ -1594,6 +1594,9 @@ export const PLAYABLE_ART_IDS: ArtId[] = ARTS.filter((a) => a.playable !== false
 /** 散人入门套路（适配所有兵器，旧档兜底） */
 export const ENTRY_ART_ID: ArtId = "jianghu_cuqian";
 
+/** 武学套路重数上限（1~9 重） */
+export const ART_LEVEL_MAX = 9;
+
 /** 八大门派（散人 none 不在其列） */
 export const SCHOOL_IDS: SchoolId[] = ["wudang", "shaolin", "emei", "gaibang", "tangmen", "jinyiwei", "junzitang", "jilegu"];
 

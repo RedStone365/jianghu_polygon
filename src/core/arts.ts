@@ -4,7 +4,7 @@
  */
 import type { WeaponId } from "./palette";
 import {
-  ART_BY_ID, ENTRY_ART_ID, WEAPON_LABEL_TEXT, moveKey, weaponNames,
+  ART_BY_ID, ART_LEVEL_MAX, ENTRY_ART_ID, WEAPON_LABEL_TEXT, moveKey, weaponNames,
   type MartialArtSet, type MartialArtSkill,
 } from "./SchoolsAndArtsConfig";
 import { rpgStore } from "./rpg";
@@ -141,4 +141,98 @@ export function tickArts(game: object, dt: number): void {
 
 export function resetArtCds(game: object): void {
   cooldowns.set(game, {});
+}
+
+/* =====================================================================
+ *  武学套路升重（1~9 重）
+ *  - 伤害倍率：基础倍率 × (1 + (重数 - 1) × 0.08)
+ *  - 冷却缩减：每重 -2%（最多 -16%）
+ *  - 3 重：该套路所有招式真气消耗 -15%
+ *  - 6 重：该套路触发的 STUN / KNOCKUP / BLEED / ARMOR_BREAK / SLOW 持续 +20%，削韧 +20%
+ *  - 9 重（大圆满）：使用该套路攻击时暴击率额外 +10%
+ * ===================================================================== */
+export { ART_LEVEL_MAX };
+export const ART_LEVEL_POWER = 0.08;
+export const ART_LEVEL_CD = 0.02;
+export const ART_LEVEL_CD_CAP = 0.16;
+export const ART_LEVEL_QI_MUL = 0.85;
+export const ART_LEVEL_STATUS = 0.2;
+export const ART_LEVEL_CRIT = 0.1;
+
+/** 升重消耗（修为 + 铜钱）：下标 = 当前重数 - 1（1→2 … 8→9） */
+export const ART_LEVEL_COSTS: { cultivation: number; copper: number }[] = [
+  { cultivation: 150, copper: 30 },
+  { cultivation: 240, copper: 45 },
+  { cultivation: 340, copper: 65 },
+  { cultivation: 460, copper: 90 },
+  { cultivation: 600, copper: 120 },
+  { cultivation: 760, copper: 160 },
+  { cultivation: 960, copper: 210 },
+  { cultivation: 1200, copper: 300 },
+];
+
+export function artUpgradeCost(layer: number): { cultivation: number; copper: number } | null {
+  if (layer >= ART_LEVEL_MAX) return null;
+  return ART_LEVEL_COSTS[Math.max(0, Math.min(ART_LEVEL_COSTS.length - 1, layer - 1))];
+}
+
+const clampLv = (lv: number) => Math.max(1, Math.min(ART_LEVEL_MAX, Math.floor(lv || 1)));
+
+/** 某套路当前重数（未记录视为 1 重） */
+export function artLevelOf(id: string): number {
+  return clampLv(rpgStore.getState().artLevels?.[id] ?? 1);
+}
+
+/** 重数 → 伤害倍率 */
+export const artDmgMul = (lv: number) => 1 + (clampLv(lv) - 1) * ART_LEVEL_POWER;
+/** 重数 → 冷却倍率（每重 -2%，最多 -16%） */
+export const artCdMul = (lv: number) => 1 - Math.min(ART_LEVEL_CD_CAP, (clampLv(lv) - 1) * ART_LEVEL_CD);
+/** 重数 → 真气消耗倍率（3 重起 -15%） */
+export const artQiMul = (lv: number) => (clampLv(lv) >= 3 ? ART_LEVEL_QI_MUL : 1);
+/** 重数 → 状态持续 / 削韧倍率（6 重起 +20%） */
+export const artStatusMul = (lv: number) => (clampLv(lv) >= 6 ? 1 + ART_LEVEL_STATUS : 1);
+/** 重数 → 暴击率加成（9 重起 +10%） */
+export const artCritBonus = (lv: number) => (clampLv(lv) >= 9 ? ART_LEVEL_CRIT : 0);
+
+/** 招式实际真气消耗（按重数折算，四舍五入） */
+export function artQiCost(base: number, lv: number): number {
+  if (base <= 0) return 0;
+  return Math.max(1, Math.round(base * artQiMul(lv)));
+}
+
+export interface ArtLevelUpResult {
+  ok: boolean;
+  reason?: string;
+  level?: number;
+}
+
+/** 消耗修为与铜钱提升套路重数（需已学会、未满 9 重） */
+export function artLevelUp(id: string): ArtLevelUpResult {
+  const art = ART_BY_ID[id];
+  if (!art) return { ok: false, reason: "没有这套武学" };
+  const s = rpgStore.getState();
+  if (!isLearned(id)) return { ok: false, reason: `尚未习得《${art.name}》` };
+  if (art.playable === false || !art.skills?.length) return { ok: false, reason: `《${art.name}》招式尚未开放` };
+  const lv = artLevelOf(id);
+  const cost = artUpgradeCost(lv);
+  if (!cost) return { ok: false, reason: "已至第 9 重 · 大圆满", level: lv };
+  if ((s.cultivationExp ?? 0) < cost.cultivation) {
+    return { ok: false, reason: `修为不足（还需 ${cost.cultivation - Math.floor(s.cultivationExp ?? 0)} 点修为）` };
+  }
+  if ((s.copper ?? 0) < cost.copper) {
+    return { ok: false, reason: `铜钱不足（还需 ${cost.copper - s.copper} 文）` };
+  }
+  rpgStore.setState({
+    cultivationExp: Math.floor((s.cultivationExp ?? 0) - cost.cultivation),
+    copper: s.copper - cost.copper,
+    artLevels: { ...(s.artLevels ?? {}), [id]: lv + 1 },
+  });
+  return { ok: true, level: lv + 1 };
+}
+
+/** 缩短全部招式冷却（明玉功 · 换兵式） */
+export function reduceArtCds(game: object, sec: number): void {
+  const t = cooldowns.get(game);
+  if (!t || sec <= 0) return;
+  for (const k of Object.keys(t)) t[k] = Math.max(0, t[k] - sec);
 }
