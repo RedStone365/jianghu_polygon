@@ -261,6 +261,23 @@ export function makeStarterItems(): [WeaponItem, WeaponItem] {
   return [a, b];
 }
 
+/** 新角色附赠的五件练习兵器：对应第一批武学套路的适用兵器（单手剑 / 指虎 / 长枪 / 飞爪 / 匕首） */
+export function makePracticeItems(): WeaponItem[] {
+  const named: [WeaponId, string][] = [
+    ["sword", "青溪·铁剑"],
+    ["knuckles", "青溪·铁指虎"],
+    ["spear", "青溪·白蜡枪"],
+    ["claw", "青溪·铁飞爪"],
+    ["dagger", "青溪·短匕"],
+  ];
+  return named.map(([id, name]) => {
+    const it = makeItem(id, 1, 1);
+    it.affixes = [];
+    it.name = name;
+    return it;
+  });
+}
+
 export const randAffixValue = (k: string) => AFFIX_POOL.find((a) => a.key === k)?.roll() ?? rand(0, 1);
 
 /** 词缀重铸消耗 */

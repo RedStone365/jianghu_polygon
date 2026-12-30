@@ -7,7 +7,7 @@ import { createStroke } from "./effects";
 import { activeWeapon, gameStore } from "./items";
 
 /** 单次伤害 = (兵器基础 × 强化 × 招式倍率 × 词缀加成) + 力量固定攻击 */
-const T = (game: Game, mul: number) => {
+export const T = (game: Game, mul: number) => {
   const st = game.player.stats;
   const base = WEAPONS[game.weaponId].dmg * game.weaponAtkMul;
   return (base * mul * (1 + st.atkMul) + st.flatAtk * mul) * game.dmgMul * rand(0.94, 1.06);

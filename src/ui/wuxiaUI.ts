@@ -3,6 +3,8 @@ import type { Game } from "../core/game";
 import { RARITY, WEAPONS, type WeaponId } from "../core/palette";
 import { addToInventory, equipItem, gameStore, itemCrit, itemDps, removeFromInventory, type WeaponItem } from "../core/items";
 import { rpgStore } from "../core/rpg";
+import { artCdLeft, artForWeapon, equippedArtDef } from "../core/arts";
+import { SCHOOL_NAME, activeMoves, basicMove, moveHotkey, ultimateMove, type ArtDef } from "../core/SchoolsAndArtsConfig";
 
 const ICONS: Record<WeaponId, string> = {
   greatsword: `<path d="M12 2.5l2.2 3.4v10.4H9.8V5.9z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6.6 16.3h10.8M10.4 18.2h3.2M12 18.2v3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>`,
@@ -23,6 +25,7 @@ const SKILL_ICONS = {
   dash: `<path d="M4 8h9M2.5 12h10M5 16h8.5M16 4.5l5 7.5-5 7.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>`,
   swap: `<path d="M4 8.5h12l-3-3M20 15.5H8l3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`,
   xinfa: `<circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 4v4M12 16v4M4 12h4M16 12h4" stroke="currentColor" stroke-width="1.4"/><circle cx="12" cy="12" r="2" fill="currentColor"/>`,
+  art: `<path d="M4.5 16.5C8 8.5 13.5 6 20 4.8c-2.6 6-6.4 10-13.2 12.2z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.5 16.5c2.4 1.6 4.6 2.2 6.6 2.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>`,
 };
 
 const RARITY_CLASS = ["r0", "r1", "r2", "r3", "r4"];
@@ -55,6 +58,9 @@ export class WuxiaUI {
   private encSub: HTMLElement;
   private encMarker: HTMLElement;
   private encTimer = 0;
+  private artBadge: HTMLElement;
+  private artBarKey = "";
+  private unsubRpg: () => void;
   private comboEl: HTMLElement;
   private comboPips: HTMLElement[] = [];
   private comboBarFill: HTMLElement;
@@ -97,14 +103,56 @@ export class WuxiaUI {
     this.comboPips = Array.from(this.comboEl?.querySelectorAll<HTMLElement>(".combo-pips i") ?? []);
     this.comboBarFill = this.comboEl?.querySelector(".combo-bar b") as HTMLElement;
 
+    this.artBadge = $("art-badge");
     this.unsub = gameStore.subscribe(() => {
       this.renderWeaponSlots();
       if (!this.inventoryEl.classList.contains("hidden")) this.renderInventory();
     });
+    this.unsubRpg = rpgStore.subscribe(() => this.syncArtBar());
+    this.artBarKey = this.barKey();
     this.renderWeaponSlots();
   }
 
-  destroy() { this.unsub(); }
+  destroy() { this.unsub(); this.unsubRpg(); }
+
+  /** 套路相关状态（当前兵器 / 已启用套路 / 已学列表）变化时才重绘武学栏 */
+  private barKey() {
+    const s = rpgStore.getState();
+    return `${this.game.weaponId}|${s.equippedArt ?? ""}|${(s.learnedArts ?? []).join(",")}`;
+  }
+
+  /** 面板里启用/卸下套路后调用 */
+  syncArtBar() {
+    const key = this.barKey();
+    if (key === this.artBarKey) return;
+    this.artBarKey = key;
+    this.renderWeaponSlots();
+  }
+
+  /** 武学栏上方：当前生效套路名 */
+  private renderArtBadge() {
+    if (!this.artBadge) return;
+    const active = artForWeapon(this.game.weaponId);
+    const eq = equippedArtDef();
+    if (active) {
+      const hex = `#${active.color.toString(16).padStart(6, "0")}`;
+      this.artBadge.classList.remove("hidden");
+      this.artBadge.innerHTML = `<i style="background:${hex}"></i>${SCHOOL_NAME[active.school]} · 《${active.name}》<small>T 更换套路</small>`;
+    } else if (eq) {
+      this.artBadge.classList.remove("hidden");
+      this.artBadge.innerHTML = `已启用《${eq.name}》<small>当前兵器不适用</small>`;
+    } else {
+      this.artBadge.classList.add("hidden");
+      this.artBadge.innerHTML = "";
+    }
+  }
+
+  /** 当前套路在武学栏里的按键（供提示/测试） */
+  artSlotKey(art: ArtDef, kind: "basic" | "ultimate" | number): string {
+    if (kind === "basic") return "LMB";
+    if (kind === "ultimate") return "RMB";
+    return moveHotkey(art, activeMoves(art)[kind]);
+  }
 
   /* ---------------- 兵器栏 ---------------- */
   pulseSlot(slot: 0 | 1) {
@@ -138,22 +186,62 @@ export class WuxiaUI {
     const def = WEAPONS[this.game.weaponId];
     const ultCd = Math.max(0, this.game.ultCd);
     const ultReady = ultCd <= 0;
-    const skills = [
-      { key: "LMB", icon: SKILL_ICONS.basic, name: def.basicName, cd: 0 },
-      { key: "RMB", icon: SKILL_ICONS.ult, name: def.ultName, cd: ultCd, total: def.cd },
-      { key: "SPC", icon: SKILL_ICONS.dash, name: "轻功", cd: 0 },
-      { key: "⇧", icon: SKILL_ICONS.dash, name: "掠影步", cd: 0 },
-      { key: "R", icon: SKILL_ICONS.ult, name: "江湖绝学", cd: this.game.artCd, total: 9 },
-      { key: "TAB", icon: SKILL_ICONS.swap, name: "易武", cd: 0 },
-      { key: "K", icon: SKILL_ICONS.xinfa, name: "心法", cd: 0 },
-    ];
-    this.skillSlotsEl.innerHTML = skills.map((s) => `
-      <div class="slot ${s.key === "RMB" && ultReady ? "active" : ""}">
-        <span class="key">${s.key}</span>
-        <svg viewBox="0 0 24 24" style="color:${s.key === "RMB" ? "var(--gold)" : "var(--paper)"}">${s.icon}</svg>
-        <span class="nm">${s.name}</span>
-        ${s.cd > 0 ? `<div class="cd" data-cd="${s.key === "R" ? "art" : "ult"}" style="transform:scaleY(${Math.min(1, s.cd / (s.total || 1))})"></div>` : ""}
-      </div>`).join("");
+    const art = artForWeapon(this.game.weaponId);
+    this.renderArtBadge();
+
+    if (art) {
+      // 套路生效：LMB 基础招 / RMB 收尾大招 / Q E G X Z V 中间招式
+      const color = `#${art.color.toString(16).padStart(6, "0")}`;
+      const acts = activeMoves(art);
+      const list: { key: string; move: typeof art.moves[number]; kind: "basic" | "active" | "ultimate"; icon: string }[] = [
+        { key: "LMB", move: basicMove(art), kind: "basic", icon: SKILL_ICONS.basic },
+        { key: "RMB", move: ultimateMove(art), kind: "ultimate", icon: SKILL_ICONS.ult },
+        ...acts.map((m, i) => ({ key: moveHotkey(art, m), move: m, kind: "active" as const, icon: SKILL_ICONS.art })),
+      ];
+      const artHtml = list.map((it) => {
+        const keyId = `${art.id}:${it.move.id}`;
+        const isUlt = it.kind === "ultimate";
+        const left = artCdLeft(this.game, keyId);
+        const total = it.move.cd || 1;
+        return `<div class="slot art-slot ${isUlt ? "ult-slot" : ""} ${it.kind === "basic" ? "active" : ""}"
+            data-artmove="${keyId}" data-total="${total}" data-qi="${it.move.qi}">
+          <span class="key">${it.key}</span>
+          <svg viewBox="0 0 24 24" style="color:${isUlt ? "var(--gold)" : color}">${it.icon}</svg>
+          <span class="nm">${it.move.name}</span>
+          ${isUlt && left <= 0 ? `<span class="art-qi">${it.move.qi}</span>` : ""}
+          <div class="cd" style="transform:scaleY(${Math.min(1, left / total)});display:${left > 0 ? "block" : "none"}"></div>
+        </div>`;
+      }).join("");
+      const tail = [
+        { key: "SPC", icon: SKILL_ICONS.dash, name: "轻功", cd: 0 },
+        { key: "R", icon: SKILL_ICONS.ult, name: "江湖绝学", cd: this.game.artCd, total: 9 },
+        { key: "TAB", icon: SKILL_ICONS.swap, name: "易武", cd: 0 },
+      ];
+      this.skillSlotsEl.innerHTML = artHtml + tail.map((s2) => `
+        <div class="slot">
+          <span class="key">${s2.key}</span>
+          <svg viewBox="0 0 24 24" style="color:var(--paper)">${s2.icon}</svg>
+          <span class="nm">${s2.name}</span>
+          ${s2.cd > 0 ? `<div class="cd" data-cd="art" style="transform:scaleY(${Math.min(1, s2.cd / (s2.total || 1))})"></div>` : ""}
+        </div>`).join("");
+    } else {
+      const skills = [
+        { key: "LMB", icon: SKILL_ICONS.basic, name: def.basicName, cd: 0 },
+        { key: "RMB", icon: SKILL_ICONS.ult, name: def.ultName, cd: ultCd, total: def.cd },
+        { key: "SPC", icon: SKILL_ICONS.dash, name: "轻功", cd: 0 },
+        { key: "⇧", icon: SKILL_ICONS.dash, name: "掠影步", cd: 0 },
+        { key: "R", icon: SKILL_ICONS.ult, name: "江湖绝学", cd: this.game.artCd, total: 9 },
+        { key: "TAB", icon: SKILL_ICONS.swap, name: "易武", cd: 0 },
+        { key: "K", icon: SKILL_ICONS.xinfa, name: "心法", cd: 0 },
+      ];
+      this.skillSlotsEl.innerHTML = skills.map((s2) => `
+        <div class="slot ${s2.key === "RMB" && ultReady ? "active" : ""}">
+          <span class="key">${s2.key}</span>
+          <svg viewBox="0 0 24 24" style="color:${s2.key === "RMB" ? "var(--gold)" : "var(--paper)"}">${s2.icon}</svg>
+          <span class="nm">${s2.name}</span>
+          ${s2.cd > 0 ? `<div class="cd" data-cd="${s2.key === "R" ? "art" : "ult"}" style="transform:scaleY(${Math.min(1, s2.cd / (s2.total || 1))})"></div>` : ""}
+        </div>`).join("");
+    }
   }
 
   /** 兵器栏标题上显示当前双兵共鸣 */
@@ -180,13 +268,28 @@ export class WuxiaUI {
       this.rageBar.classList.toggle("full", rage >= 100);
     }
 
-    const cdEl = this.skillSlotsEl.querySelector('[data-cd="ult"]') as HTMLElement | null;
-    if (cdEl) {
-      const def = WEAPONS[this.game.weaponId];
-      cdEl.style.transform = `scaleY(${Math.min(1, Math.max(0, this.game.ultCd / def.cd))})`;
-    } else if (this.game.ultCd > 0) {
-      this.renderWeaponSlots();
+    // 套路生效时，兵器绝学的冷却不再显示，也不触发重绘
+    if (!artForWeapon(this.game.weaponId)) {
+      const cdEl = this.skillSlotsEl.querySelector('[data-cd="ult"]') as HTMLElement | null;
+      if (cdEl) {
+        const def = WEAPONS[this.game.weaponId];
+        cdEl.style.transform = `scaleY(${Math.min(1, Math.max(0, this.game.ultCd / def.cd))})`;
+      } else if (this.game.ultCd > 0) {
+        this.renderWeaponSlots();
+      }
     }
+    // 套路招式：冷却遮罩 + 真气不足置灰
+    this.skillSlotsEl.querySelectorAll<HTMLElement>("[data-artmove]").forEach((el) => {
+      const key = el.dataset.artmove!;
+      const total = Number(el.dataset.total || 1);
+      const left = artCdLeft(this.game, key);
+      const bar = el.querySelector<HTMLElement>(".cd");
+      if (bar) {
+        bar.style.display = left > 0 ? "block" : "none";
+        if (left > 0) bar.style.transform = `scaleY(${Math.min(1, Math.max(0, left / total))})`;
+      }
+      el.classList.toggle("nomana", this.game.player.qi < Number(el.dataset.qi || 0));
+    });
 
     const artEl = this.skillSlotsEl.querySelector('[data-cd="art"]') as HTMLElement | null;
     if (artEl) {
@@ -203,6 +306,8 @@ export class WuxiaUI {
     if (fx.SLOW) tags.push(`<span class="st slow">缓 ${fx.SLOW.t.toFixed(1)}</span>`);
     if (fx.BLEED) tags.push(`<span class="st bleed">血 ${fx.BLEED.t.toFixed(1)}</span>`);
     if (fx.ARMOR_BREAK) tags.push(`<span class="st break">破甲</span>`);
+    if ((p.artGuardT ?? 0) > 0) tags.push(`<span class="st guard">护 ${p.artGuardT.toFixed(1)}</span>`);
+    if ((p.artAtkT ?? 0) > 0) tags.push(`<span class="st buff">攻 +${Math.round((p.artAtkMul ?? 0) * 100)}%</span>`);
     const key = tags.join("");
     if (key !== this.lastStatusKey) {
       this.lastStatusKey = key;

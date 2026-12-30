@@ -2,6 +2,7 @@ import { createStore } from "zustand/vanilla";
 import { gameStore, statsFromItem, type Affix, type Stats, type WeaponItem } from "./items";
 import { RARITY, WEAPONS, type WeaponId } from "./palette";
 import { qiMaxBonus, regenMul, spentInsight, XINFA_MAX, type XinfaSlice } from "./xinfa";
+import { ALL_ART_IDS, ART_BY_ID } from "./SchoolsAndArtsConfig";
 
 export type SceneId = "village" | "wilderness" | "canyon" | "capital" | "temple";
 
@@ -86,6 +87,10 @@ export interface RPGState {  level: number;
   unlockedXinfa: Record<string, number>;
   /** 悟性点（升级 +1，学心法消耗） */
   insightPoints: number;
+  /** 已学会的武学套路（v7 新增） */
+  learnedArts: string[];
+  /** 当前启用的套路；null 表示使用兵器本身武学 */
+  equippedArt: string | null;
   /** 已探索到黑风峡谷 */
   canyonUnlocked: boolean;
 
@@ -130,6 +135,8 @@ export const rpgStore = createStore<RPGState>(() => ({
   questProgress: 0,
   unlockedXinfa: {},
   insightPoints: 0,
+  learnedArts: [...ALL_ART_IDS],
+  equippedArt: null,
   canyonUnlocked: false,
   comboBest: 0,
   comboTotal: 0,
@@ -288,7 +295,7 @@ export function weaponAtkMul(item: WeaponItem | null): number {
 /* =====================================================================
  *  存档
  * ===================================================================== */
-export const SAVE_VERSION = 6;
+export const SAVE_VERSION = 7;
 
 export interface SaveData {
   version: number;
@@ -319,6 +326,10 @@ export interface SaveData {
   activeBuffs: ActiveBuff[];
   /** 回城点（v6 新增） */
   homePoint: SceneId;
+  /** 已学会的武学套路（v7 新增） */
+  learnedArts: string[];
+  /** 当前启用套路（v7 新增） */
+  equippedArt: string | null;
 }
 
 const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
@@ -351,6 +362,20 @@ const cleanCount = (v: unknown): Record<string, number> => {
       const val = num0(n);
       if (val > 0) out[k] = val;
     }
+  }
+  return out;
+};
+
+/**
+ * 武学套路清洗：
+ * - 字段缺失（v6 及更早旧档）→ 默认已学会第一批全部 8 套，保证老玩家可立即体验
+ * - 已有列表 → 只保留合法 id，去重
+ */
+const cleanArts = (v: unknown): string[] => {
+  if (!Array.isArray(v)) return [...ALL_ART_IDS];
+  const out: string[] = [];
+  for (const x of v) {
+    if (typeof x === "string" && x in ART_BY_ID && !out.includes(x)) out.push(x);
   }
   return out;
 };
@@ -442,6 +467,10 @@ export function migrateSave(raw: unknown): SaveData | null {
         .filter((b) => b.id && b.t > 0)
     : [];
   const homePoint = normScene(d.homePoint);
+  const learnedArts = cleanArts(d.learnedArts ?? rpgIn.learnedArts);
+  const eqRaw = d.equippedArt ?? rpgIn.equippedArt;
+  const equippedArt =
+    typeof eqRaw === "string" && eqRaw in ART_BY_ID && learnedArts.includes(eqRaw) ? eqRaw : null;
   const bountyActive = cleanStr(bountyIn.active);
   const bountyProgress = cleanCount(bountyIn.progress);
   const bountyClaimed = cleanStr(bountyIn.claimed);
@@ -481,6 +510,8 @@ export function migrateSave(raw: unknown): SaveData | null {
       discoveredMaps,
       activeBuffs,
       homePoint,
+      learnedArts,
+      equippedArt,
       scene,
       savedAt: num(rpgIn.savedAt, num(d.time, Date.now())),
     },
@@ -496,6 +527,8 @@ export function migrateSave(raw: unknown): SaveData | null {
     discoveredMaps,
     activeBuffs,
     homePoint,
+    learnedArts,
+    equippedArt,
   };
 }
 
@@ -534,6 +567,8 @@ export function saveGame(scene: SceneId, pos: { x: number; z: number }, hp: numb
         discoveredMaps: [...r.discoveredMaps],
         activeBuffs: r.activeBuffs.map((b) => ({ ...b })),
         homePoint: r.homePoint,
+        learnedArts: [...r.learnedArts],
+        equippedArt: r.equippedArt,
         scene, savedAt: Date.now(),
       },
       slots: st.slots.map((i) => (i ? { ...i, affixes: [...i.affixes] } : null)),
@@ -554,6 +589,8 @@ export function saveGame(scene: SceneId, pos: { x: number; z: number }, hp: numb
       discoveredMaps: [...r.discoveredMaps],
       activeBuffs: r.activeBuffs.map((b) => ({ ...b })),
       homePoint: r.homePoint,
+      learnedArts: [...r.learnedArts],
+      equippedArt: r.equippedArt,
     };
     // 存档不再落全局本地键：由 Game.saveNow 写入当前账号的云端名籍（并按账号镜像到本地）
     rpgStore.setState({ savedAt: data.time, hasSave: true });
@@ -588,6 +625,8 @@ export function newGameState() {
     questIndex: 0, questProgress: 0,
     unlockedXinfa: {},
     insightPoints: 0,
+    learnedArts: [...ALL_ART_IDS],
+    equippedArt: null,
     canyonUnlocked: false,
     comboBest: 0, comboTotal: 0,
     rage: 0,

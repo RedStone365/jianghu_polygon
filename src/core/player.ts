@@ -80,6 +80,13 @@ export class Player {
   boostT = 0;
   afterT = 0;
 
+  /** 武学套路临时增益：增攻 / 护体减伤 / 韧性 */
+  artAtkT = 0;
+  artAtkMul = 0;
+  artGuardT = 0;
+  artGuardDr = 0;
+  artPoiseT = 0;
+
   // 攻击动画
   anim: AnimKind = "none";
   animT = 0;
@@ -245,6 +252,8 @@ export class Player {
     this.stats.crit = Math.min(0.95, this.stats.crit + bb.crit);
     this.stats.defense += bb.defense;
     this.stats.mspeed += bb.mspeed;
+    // 武学套路增攻（叫花睡梦等）
+    if (this.artAtkT > 0) this.stats.atkMul += this.artAtkMul;
     const mh = maxHpOf();
     const mq = maxQiOf();
     const dh = mh - this.maxHp;
@@ -315,7 +324,9 @@ export class Player {
   takeDamage(amount: number, from?: THREE.Vector3) {
     if (this.dead || this.invuln > 0) return;
     const def = this.stats.defense;
-    const dmg = Math.max(1, Math.round(amount * (20 / (20 + def))));
+    // 武学套路护体（揽雀尾 / 如封似闭）：按比例减伤
+    const guarded = this.artGuardT > 0 ? amount * (1 - this.artGuardDr) : amount;
+    const dmg = Math.max(1, Math.round(guarded * (20 / (20 + def))));
     this.hp -= dmg;
     this.invuln = 0.55;
     this.hurtT = 0;
@@ -408,6 +419,12 @@ export class Player {
     this.dashCd = Math.max(0, this.dashCd - dt);
     this.boostT = Math.max(0, this.boostT - dt);
     this.invuln = Math.max(0, this.invuln - dt);
+    if (this.artAtkT > 0) {
+      this.artAtkT = Math.max(0, this.artAtkT - dt);
+      if (this.artAtkT === 0) this.refreshStats();
+    }
+    this.artGuardT = Math.max(0, this.artGuardT - dt);
+    this.artPoiseT = Math.max(0, this.artPoiseT - dt);
     this.dashing = Math.max(0, this.dashing - dt);
     this.snowT = Math.max(0, this.snowT - dt);
 

@@ -4,6 +4,11 @@ import {
   rpgStore, sceneName, spendPoint, upgradeCost, upgradeWeapon, type SceneId,
 } from "../core/rpg";
 import { XINFA, XINFA_MAX, xinfaLevel } from "../core/xinfa";
+import {
+  ART_BY_ID, SCHOOLS, SCHOOL_NAME, TIER_NAME, WEAPON_LABEL_TEXT, activeMoves, artsOfSchool, moveHotkey,
+  type ArtId, type SchoolId,
+} from "../core/SchoolsAndArtsConfig";
+import { equipArt } from "../core/arts";
 import { api } from "../core/api";
 import { WEAPONS, type WeaponId } from "../core/palette";
 import {
@@ -39,6 +44,8 @@ export class RPCPanels {
   private shopEl: HTMLElement;
   private travelEl: HTMLElement;
   private mapEl: HTMLElement;
+  private artsEl: HTMLElement;
+  private artsSchool: SchoolId = "wudang";
   private shopKind: "peddler" | "doctor" = "peddler";
   private questBox: HTMLElement;
   private sceneName: HTMLElement;
@@ -68,6 +75,7 @@ export class RPCPanels {
     this.shopEl = $("shop-panel");
     this.travelEl = $("travel-panel");
     this.mapEl = $("map-panel");
+    this.artsEl = $("arts-panel");
     this.questBox = $("quest-box");
     this.sceneName = $("scene-name");
     this.lvBadge = $("lv-badge");
@@ -132,12 +140,16 @@ export class RPCPanels {
 
   /* ---------------- 通用开关 ---------------- */
   get anyOpen() {
-    return [this.dlgEl, this.attrEl, this.forgeEl, this.menuEl, this.xinfaEl, this.bountyEl, this.codexEl, this.shopEl, this.travelEl, this.mapEl, $("inventory")]
+    return [this.dlgEl, this.attrEl, this.forgeEl, this.menuEl, this.xinfaEl, this.bountyEl, this.codexEl, this.shopEl, this.travelEl, this.mapEl, this.artsEl, $("inventory")]
       .some((el) => el && !el.classList.contains("hidden"));
   }
 
   isXinfaOpen() {
     return !this.xinfaEl.classList.contains("hidden");
+  }
+
+  isArtsOpen() {
+    return !this.artsEl.classList.contains("hidden");
   }
 
   open(el: HTMLElement) {
@@ -154,7 +166,7 @@ export class RPCPanels {
   }
 
   closeAll() {
-    for (const el of [this.dlgEl, this.attrEl, this.forgeEl, this.menuEl, this.xinfaEl, this.bountyEl, this.codexEl, this.shopEl, this.travelEl, this.mapEl, $("inventory")]) {
+    for (const el of [this.dlgEl, this.attrEl, this.forgeEl, this.menuEl, this.xinfaEl, this.bountyEl, this.codexEl, this.shopEl, this.travelEl, this.mapEl, this.artsEl, $("inventory")]) {
       el.classList.add("hidden");
     }
     if (!this.game.player.dead) {
@@ -432,6 +444,7 @@ export class RPCPanels {
       </div>
       <button class="ink-btn" data-act="save">保 存 进 度</button>
       <button class="ink-btn ghost" data-act="load">读 取 进 度</button>
+      <button class="ink-btn ghost" data-act="arts">武 学 套 路</button>
       <button class="ink-btn ghost" data-act="bounty">江 湖 悬 赏</button>
       <button class="ink-btn ghost" data-act="codex">江 湖 录 · 图 鉴</button>
       <button class="ink-btn danger" data-act="reset">重 置 存 档（新游戏）</button>
@@ -469,6 +482,9 @@ export class RPCPanels {
         } else if (act === "codex") {
           this.menuEl.classList.add("hidden");
           this.openCodex();
+        } else if (act === "arts") {
+          this.closeAll();
+          this.openArts();
         } else if (act === "outline") {
           this.game.toggleOutline();
           this.renderMenu();
@@ -1014,6 +1030,99 @@ export class RPCPanels {
     ]);
   }
 
+
+
+  /* ================= 武学套路 ================= */
+  openArts(school?: SchoolId) {
+    const s = rpgStore.getState();
+    const eq = s.equippedArt ? ART_BY_ID[s.equippedArt] : null;
+    this.artsSchool = school ?? eq?.school ?? this.artsSchool;
+    this.renderArts();
+    this.open(this.artsEl);
+  }
+
+  renderArts() {
+    const s = rpgStore.getState();
+    const weaponId = this.game.weaponId;
+    const weaponName = WEAPON_LABEL_TEXT[weaponId] ?? WEAPONS[weaponId].name;
+    const eq = s.equippedArt ? ART_BY_ID[s.equippedArt] : null;
+    const active = eq && eq.weapons.includes(weaponId) ? eq : null;
+
+    const tabs = SCHOOLS.map((sc) => `
+      <button class="art-tab ${sc.id === this.artsSchool ? "on" : ""}" data-school="${sc.id}">
+        ${sc.name}<span>${sc.motto}</span>
+      </button>`).join("");
+
+    const cards = artsOfSchool(this.artsSchool).map((art) => {
+      const learned = (s.learnedArts ?? []).includes(art.id);
+      const equipped = s.equippedArt === art.id;
+      const usable = equipped && art.weapons.includes(weaponId);
+      const weaponText = art.weapons.map((w) => WEAPON_LABEL_TEXT[w] ?? WEAPONS[w].name).join(" / ");
+      const moves = art.moves.map((m) => {
+        const hk = moveHotkey(art, m);
+        const kindCls = m.kind === "ultimate" ? "ult" : m.kind === "basic" ? "basic" : "active";
+        const total = (m.hits ?? 1) > 1 ? ` ×${m.hits} 段` : "";
+        const head = m.mult > 0 ? `倍率 ${Number(m.mult.toFixed(2))}${total}` : "辅助";
+        return `<div class="art-move ${kindCls}">
+          <span class="mk">${hk}</span>
+          <span class="mn">${m.name}</span>
+          <span class="mc">${head} · 冷却 ${m.cd}s · 真气 ${m.qi}</span>
+          <span class="md">${m.desc}</span>
+        </div>`;
+      }).join("");
+
+      return `<div class="art-card ${equipped ? "equipped" : ""} ${usable ? "usable" : ""}">
+        <div class="art-top">
+          <div>
+            <div class="art-name">《${art.name}》<span class="tier ${art.tier}">${TIER_NAME[art.tier]}</span><span class="art-weapon">${weaponText}</span></div>
+            <div class="art-motto">${art.motto} · 共 ${art.moves.length} 招</div>
+          </div>
+          <button class="art-equip" data-art="${art.id}" ${learned ? "" : "disabled"}>${equipped ? "卸 下" : "启 用"}</button>
+        </div>
+        <div class="art-moves">${moves}</div>
+      </div>`;
+    }).join("");
+
+    const status = active
+      ? `当前兵器：${weaponName} · 已生效 <b>《${active.name}》</b>`
+      : eq
+        ? `当前兵器：${weaponName} · 已启用《${eq.name}》，但兵器不符（需 ${eq.weapons.map((w) => WEAPON_LABEL_TEXT[w] ?? WEAPONS[w].name).join(" / ")}），暂用兵器本身武学`
+        : `当前兵器：${weaponName} · 未启用套路（使用兵器本身武学）`;
+
+    this.artsEl.innerHTML = `
+      <h2>武 学 套 路 <small>T 关闭 · 第一批 8 套已参悟</small></h2>
+      <div class="art-tabs">${tabs}</div>
+      <div class="arts-status">${status}</div>
+      <div class="arts-list">${cards}</div>
+      <div class="hintline">LMB 基础招 · RMB 收尾/镇派大招 · Q / E / G / X / Z / V 依次为中间招式；重复点击可装备多套，按当前兵器切换生效</div>`;
+
+    this.artsEl.querySelectorAll<HTMLButtonElement>("[data-school]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this.artsSchool = btn.dataset.school as SchoolId;
+        this.renderArts();
+      });
+    });
+    this.artsEl.querySelectorAll<HTMLButtonElement>("[data-art]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.art as ArtId;
+        const cur = rpgStore.getState();
+        const next = cur.equippedArt === id ? null : id;
+        equipArt(next);
+        const art = ART_BY_ID[id];
+        this.game.audio.pickup(next ? 3 : 1);
+        if (next) {
+          const ok = art.weapons.includes(this.game.weaponId);
+          this.game.toast(ok ? `已启用 《${art.name}》` : `已启用 《${art.name}》 · 需持 ${art.weapons.map((w) => WEAPON_LABEL_TEXT[w] ?? WEAPONS[w].name).join(" / ")} 生效`);
+          this.game.effects.ring(this.game.player.pos, 0.4, 2.4, art.color, 0.6);
+        } else {
+          this.game.toast(`已卸下《${art.name}》 · 改用兵器本身武学`);
+        }
+        this.renderArts();
+        this.game.ui.syncArtBar?.();
+        this.game.autosave();
+      });
+    });
+  }
 
   talkTempleGate() {
     this.dialogue("幽冥古刹 · 山门", "匾额只剩半个「刹」字，石阶上落满纸灰。<br>此处已非活人地界。", [

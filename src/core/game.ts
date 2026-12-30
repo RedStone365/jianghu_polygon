@@ -16,11 +16,13 @@ import { WuxiaUI } from "../ui/wuxiaUI";
 import { RPCPanels } from "../ui/rpgUI";
 import { audio } from "./audio";
 import {
-  activeWeapon, addToInventory, gameStore, makeItem, makeStarterItems, equipItem, setActiveSlot,
+  activeWeapon, addToInventory, gameStore, makeItem, makePracticeItems, makeStarterItems, equipItem, setActiveSlot,
   type WeaponItem,
 } from "./items";
 import { WEAPONS, RARITY, type WeaponId, type Rarity } from "./palette";
 import { basicAttack, castUltimate, releaseArrow, swapWeapon } from "./skills";
+import { castArtBasic, castArtSlot, castArtUltimate } from "./artSkills";
+import { resetArtCds, tickArts } from "./arts";
 import { createArrowGeometry, createShurikenGeometry, createClawHeadGeometry } from "./meshFactory";
 import { clamp, damp, rand, terrainHeight, TAU } from "./mathx";
 import {
@@ -290,6 +292,12 @@ export class Game {
           if (!open) this.panels.openXinfa();
           return;
         }
+        if (k === "t") {
+          const open = this.panels.isArtsOpen();
+          this.panels.closeAll();
+          if (!open) this.panels.openArts();
+          return;
+        }
         return;
       }
 
@@ -326,11 +334,21 @@ export class Game {
           releaseArrow(this);
         } else this.tryBasic();
       }
+      // Q / G / X / Z / V：套路第 1、3、4、5、6 招
+      if (k === "q") castArtSlot(this, 0);
+      if (k === "g") castArtSlot(this, 2);
+      if (k === "x") castArtSlot(this, 3);
+      if (k === "z") castArtSlot(this, 4);
+      if (k === "v") castArtSlot(this, 5);
+      // E：有套路时放套路第二招，没有套路时仍是兵器绝学
       if (k === "e") {
-        castUltimate(this);
+        if (!castArtSlot(this, 1)) castUltimate(this);
       }
       if (k === "k") {
         this.panels.openXinfa();
+      }
+      if (k === "t") {
+        this.panels.openArts();
       }
       if (k === "f4" && import.meta.env.DEV) {
         const it = this.rollItem(undefined, true, 3);
@@ -353,7 +371,7 @@ export class Game {
       if (k === "f7" && import.meta.env.DEV) { this.panels.openForge(); }
       if (k === "f9" && import.meta.env.DEV) { void this.travelTo("wilderness"); }
       if ((k === "f11" || k === "F11") && import.meta.env.DEV) this.scenes.capitalSelfTest();
-      if (k === "v" && import.meta.env.DEV) {
+      if (k === "p" && import.meta.env.DEV) {
         const order: SceneId[] = ["village", "wilderness", "canyon", "capital", "temple"];
         const i = order.indexOf(this.scenes.current);
         void this.travelTo(order[(i + 1) % order.length]);
@@ -436,7 +454,7 @@ export class Game {
       if (!this.started || this.paused) return;
       this.pointerDowns++;
       if (e.button === 2) {
-        castUltimate(this);
+        this.tryUltimate();
       } else if (e.button === 0) {
         this.leftDown = true;
         if (this.weaponId === "bow") {
@@ -478,11 +496,25 @@ export class Game {
 
   private tryBasic() {
     if (this.basicCd > 0) return;
+    // 当前兵器有生效的武学套路时，普攻由套路的基础招接管
+    const artCd = castArtBasic(this);
+    if (artCd !== null) {
+      if (artCd <= 0) return;
+      this.attacks++;
+      this.basicCd = artCd / (1 + this.player.stats.haste);
+      return;
+    }
     const def = WEAPONS[this.weaponId];
     // 只有真正出手了才走冷却，避免「收招未结束」时点击被白白吞掉
     if (!basicAttack(this)) return;
     this.attacks++;
     this.basicCd = def.interval / (1 + this.player.stats.haste);
+  }
+
+  /** 右键 / E：套路收尾大招优先，没有套路则放兵器绝学 */
+  private tryUltimate() {
+    if (castArtUltimate(this)) return;
+    castUltimate(this);
   }
 
   private moveVector() {
@@ -522,6 +554,7 @@ export class Game {
       equipItem(0, starters[0]);
       equipItem(1, starters[1]);
       setActiveSlot(0);
+      gameStore.setState({ inventory: makePracticeItems() });
       this.player.pos.copy(this.scenes.villageSpawn);
       this.player.facing = Math.PI;
       this.scenes.setScene("village");
@@ -564,6 +597,13 @@ export class Game {
     this.player.jumpY = this.player.dashing = this.player.drawT = 0;
     this.player.drawing = false;
     this.player.anim = "none";
+    resetArtCds(this);
+    this.player.artAtkT = 0;
+    this.player.artAtkMul = 0;
+    this.player.artGuardT = 0;
+    this.player.artGuardDr = 0;
+    this.player.artPoiseT = 0;
+    this.player.refreshStats();
     (this.player.rig.aura.material as THREE.Material).opacity = 0;
   }
 
@@ -794,6 +834,7 @@ export class Game {
     equipItem(0, starters[0]);
     equipItem(1, starters[1]);
     setActiveSlot(0);
+    gameStore.setState({ inventory: makePracticeItems() });
     this.player.dead = false;
     this.player.rig.root.rotation.z = 0;
     this.clearCombat();
@@ -1151,6 +1192,7 @@ export class Game {
     this.ultCd = Math.max(0, this.ultCd - dt);
     this.basicCd = Math.max(0, this.basicCd - dt);
     this.artCd = Math.max(0, this.artCd - dt);
+    tickArts(this, dt);
     this.trailTimer = Math.max(0, this.trailTimer - dt);
     this.chainSwing = Math.max(0, this.chainSwing - dt);
     if (this.comboTimer > 0) {
