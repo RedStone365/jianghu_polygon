@@ -884,6 +884,7 @@ kbd {
 .status-row .st.up { background: linear-gradient(180deg, #d8c8ff, #8a6fbf); color: #fff; }
 .status-row .st.guard { background: linear-gradient(180deg, #bff3ff, #6fb8d8); }
 .status-row .st.buff { background: linear-gradient(180deg, #ffe08a, #d8a657); }
+.status-row .st.venom { background: linear-gradient(180deg, #a8f08a, #4f9a4a); color: #f2fff0; }
 @keyframes stPulse { 0%, 100% { opacity: 0.85; } 50% { opacity: 1; } }
 
 /* ============ 精英 / 头目血条 ============ */

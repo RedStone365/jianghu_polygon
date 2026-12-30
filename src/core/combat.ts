@@ -1556,9 +1556,11 @@ export class ProjectileSystem {
               if (d < e.radius + p.radius) {
                 p.hit.add(e.id);
                 const dir = p.vel.clone().normalize();
+                const venomBonus =
+                  this.game.player.artVenomT > 0 ? this.game.player.artVenomCrit ?? 0.2 : 0;
                 this.game.enemies.damage(e, p.dmg, {
                   knock: 4, knockDir: dir, color: p.color.getHex(),
-                  crit: this.game.rollCrit(e),
+                  crit: this.game.rollCrit(e, venomBonus),
                   ...(p.extra ?? {}),
                 });
                 if (p.onHit) p.onHit(e);

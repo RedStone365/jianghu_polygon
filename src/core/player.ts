@@ -80,12 +80,14 @@ export class Player {
   boostT = 0;
   afterT = 0;
 
-  /** 武学套路临时增益：增攻 / 护体减伤 / 韧性 */
+  /** 武学套路临时增益：增攻 / 护体减伤 / 韧性 / 淬毒 */
   artAtkT = 0;
   artAtkMul = 0;
   artGuardT = 0;
   artGuardDr = 0;
   artPoiseT = 0;
+  artVenomT = 0;
+  artVenomCrit = 0.2;
 
   // 攻击动画
   anim: AnimKind = "none";
@@ -425,6 +427,7 @@ export class Player {
     }
     this.artGuardT = Math.max(0, this.artGuardT - dt);
     this.artPoiseT = Math.max(0, this.artPoiseT - dt);
+    this.artVenomT = Math.max(0, this.artVenomT - dt);
     this.dashing = Math.max(0, this.dashing - dt);
     this.snowT = Math.max(0, this.snowT - dt);
 

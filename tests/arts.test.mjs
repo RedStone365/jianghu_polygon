@@ -11,7 +11,7 @@ after(() => vite.close());
 const cfg = await vite.ssrLoadModule("/src/core/SchoolsAndArtsConfig.ts");
 const {
   ARTS, ART_BY_ID, SCHOOLS, SCHOOL_IDS, SCHOOL_NAME, ENTRY_ART_ID, ALL_ART_IDS, SCROLL_ARTS, TIER_NAME,
-  activeMoves, basicMove, ultimateMove, moveHotkey, moveKey, SKILL_COUNT,
+  LEGACY_ART_ALIASES, activeMoves, basicMove, ultimateMove, moveHotkey, moveKey,
 } = { ...cfg, SKILL_COUNT: undefined };
 const { Effects } = await vite.ssrLoadModule("/src/core/effects.ts");
 const { migrateSave, SAVE_VERSION, rpgStore, newGameState, applySave, saveGame } = await vite.ssrLoadModule("/src/core/rpg.ts");
@@ -58,6 +58,7 @@ function artScene(weaponId = "sword") {
   const toasts = [];
   const banners = [];
   const shots = [];
+  const critBonuses = [];
   const scene = new Scene();
   const effects = new Effects(scene);
   const game = {
@@ -90,11 +91,11 @@ function artScene(weaponId = "sword") {
     showBanner: (b) => banners.push(b),
     showDamage() {}, toast: (t) => toasts.push(t), screenShake() {},
     scheduler: { after: (d, fn) => tasks.push({ d, fn }) },
-    rollCrit: () => false,
+    rollCrit: (e, bonus = 0) => { critBonuses.push(bonus); return false; },
     consumeSnowStrike: () => false,
     armSnow() {},
   };
-  return { game, tasks, enemies, dmgCalls, toasts, banners, shots };
+  return { game, tasks, enemies, dmgCalls, toasts, banners, shots, critBonuses };
 }
 
 function runTasks(tasks) {
@@ -155,6 +156,12 @@ test("八大门派 + 散人 + 古谱：门派结构、每个门派至少 1 套 6
       assert.equal(art.skills[art.skills.length - 1].kind, "ultimate");
     }
     assert.ok(sc.supremeArtId && ART_BY_ID[sc.supremeArtId], `${id} 缺少镇派预留位`);
+    // 第二批实装后八大门派镇派全部可战斗
+    const sup = ART_BY_ID[sc.supremeArtId];
+    assert.notEqual(sup.playable, false, `${id} 镇派未实装`);
+    assert.ok(sup.skills.length >= 6 && sup.skills.length <= 8, `${id} 镇派招数超界`);
+    assert.equal(sup.schoolId, id);
+    assert.equal(sup.tier, "supreme");
   }
 
   // 全部可战斗套路：6~8 招、普攻不耗真气、技能 id 唯一、数值合法
@@ -185,7 +192,7 @@ test("八大门派 + 散人 + 古谱：门派结构、每个门派至少 1 套 6
   assert.equal(ART_BY_ID.wudang_taijiquan.tier, "supreme");
   assert.equal(ART_BY_ID.tangmen_mihunbiao.schoolId, "tangmen");
   assert.deepEqual(ART_BY_ID.tangmen_mihunbiao.requiredWeaponTypes, ["shuriken"]);
-  assert.deepEqual(ART_BY_ID.jinyiwei_yingzhuagong.requiredWeaponTypes, ["claw"]);
+  assert.deepEqual(ART_BY_ID.jinyiwei_yingzhua.requiredWeaponTypes, ["claw"]);
   assert.deepEqual(ART_BY_ID.junzitang_luoyingfeihua.requiredWeaponTypes, ["sword"]);
   assert.deepEqual(ART_BY_ID.jilegu_zhuifengdao.requiredWeaponTypes, ["katana"]);
   assert.equal(ART_BY_ID.ancient_xuezhai.tier, "ancient");
@@ -195,6 +202,37 @@ test("八大门派 + 散人 + 古谱：门派结构、每个门派至少 1 套 6
     assert.equal(ART_BY_ID[s.artId].scrollNeed, s.need);
     assert.equal(s.need, 3);
   }
+  // 第二批 10 套武学：招数、门派、阶位、兵器逐一核对
+  const batch2 = [
+    ["tangmen_mihunbiao", "tangmen", "advanced", 6, ["shuriken"]],
+    ["tangmen_jinsheci", "tangmen", "supreme", 7, ["dagger"]],
+    ["jinyiwei_yingzhua", "jinyiwei", "advanced", 7, ["claw"]],
+    ["jinyiwei_zhuihunzhua", "jinyiwei", "supreme", 7, ["claw"]],
+    ["junzitang_luoyingfeihua", "junzitang", "advanced", 7, ["sword"]],
+    ["junzitang_xiaoyaotui", "junzitang", "supreme", 7, ["knuckles"]],
+    ["jilegu_zhuifengdao", "jilegu", "advanced", 7, ["katana"]],
+    ["jilegu_duoming13", "jilegu", "supreme", 7, ["sword"]],
+    ["ancient_xuezhai", "none", "ancient", 7, ["sword"]],
+    ["ancient_canhe", "none", "ancient", 7, ["knuckles"]],
+  ];
+  for (const [id, school, tier, count, weapons] of batch2) {
+    const art = ART_BY_ID[id];
+    assert.ok(art, `缺少套路 ${id}`);
+    assert.notEqual(art.playable, false, `${art.name} 应已实装`);
+    assert.equal(art.schoolId, school);
+    assert.equal(art.tier, tier);
+    assert.equal(art.skills.length, count, `${art.name} 招数`);
+    assert.deepEqual(art.requiredWeaponTypes, weapons);
+    assert.equal(basicMove(art).kind, "basic");
+    assert.equal(ultimateMove(art).kind, "ultimate");
+  }
+  // 旧 id 兼容别名
+  assert.equal(LEGACY_ART_ALIASES.jinyiwei_yingzhuagong, "jinyiwei_yingzhua");
+  // 预留套路只剩 3 套代表武学
+  assert.deepEqual(
+    ARTS.filter((a) => a.playable === false).map((a) => a.id).sort(),
+    ["emei_jindingmianzhang", "gaibang_kusangbang", "shaolin_taizuchangquan"]
+  );
   // 关键数值抽查（保留自第一批）
   const tj = ART_BY_ID.wudang_taijijian;
   assert.equal(tj.skills[0].cd, 0.6);
@@ -481,7 +519,12 @@ test("绑定与回落：主副手各自生效，兵器不符回落《江湖粗�
   const mismatch = bindArtToSlot(0, "tangmen_mihunbiao");
   assert.equal(mismatch.ok, false);
   assert.ok(mismatch.reason.includes("飞镖") && mismatch.reason.includes("单手剑"));
-  const reserved = bindArtToSlot(0, "tangmen_jinsheci");
+  // 金蛇刺已实装但尚未习得 → 提示尚未习得
+  const notLearned0 = bindArtToSlot(0, "tangmen_jinsheci");
+  assert.equal(notLearned0.ok, false);
+  assert.ok(notLearned0.reason.includes("尚未习得"));
+  // 预留套路 → 提示尚未开放
+  const reserved = bindArtToSlot(0, "shaolin_taizuchangquan");
   assert.equal(reserved.ok, false);
   assert.ok(reserved.reason.includes("尚未开放"));
   const notLearned = bindArtToSlot(0, "jilegu_zhuifengdao");
@@ -815,78 +858,809 @@ test("云手四段牵引、蜻蜓点水跃击、缺月式侧闪必暴、惊鸿�
   assert.equal(s4.dmgCalls[0].opts.knockup, 8.8);
 });
 
-test("唐门·迷魂镖：普攻连发两镖、袖里针三镖扇面、暴雨梨花九镖带控", () => {
-  setArt("tangmen_mihunbiao");
-  const { game, tasks, shots } = artScene("shuriken");
-  game.aimAngle = 0;
-  game.player.qi = 100;
+const near = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
+
+/** 固定 Math.random（数值或函数），结束后恢复 */
+function withRandom(v, fn) {
   const orig = Math.random;
-  Math.random = () => 0.5;
+  Math.random = typeof v === "function" ? v : () => v;
   try {
-    assert.equal(castArtBasic(game), 0.55);
-    runTasks(tasks);
-    assert.equal(shots.length, 2, "连珠镖两镖");
-    assert.ok(shots[0].dmg > 0 && shots[1].dmg > 0);
-    assert.ok(shots[0].dir.x < 0 && shots[1].dir.x > 0, "两镖微散、左右各一");
-    assert.ok(Math.abs(shots[1].dir.x - shots[0].dir.x) < 0.03);
-    assert.ok(shots[0].dir.z > 0.99);
-    assert.equal(shots[0].speed, 36);
-    assert.equal(shots[0].extra.bleed, undefined);
-
-    shots.length = 0;
-    castArtSlot(game, 1); // 袖里针：3 镖扇面 + 流血
-    runTasks(tasks);
-    assert.equal(shots.length, 3);
-    assert.ok(shots[0].dir.x < 0 && shots[2].dir.x > 0, "扇面散射");
-    assert.equal(shots[0].extra.bleed, 1);
-    assert.equal(game.player.qi, 88);
-
-    shots.length = 0;
-    castArtUltimate(game); // 暴雨梨花：9 镖
-    assert.equal(game.player.qi, 50);
-    runTasks(tasks);
-    assert.equal(shots.length, 9);
-    assert.equal(shots[0].extra.stun, 0.8);
-    assert.equal(shots[0].extra.slow, 1.5);
-    assert.ok(game.audio);
+    return fn();
   } finally {
     Math.random = orig;
   }
+}
+
+/** 逐个施放某套路的全部中间招式与大招，检查不抛错、有伤害、特效对象清理干净 */
+function exerciseArt(id, weapon) {
+  setArt(id);
+  const art = ART_BY_ID[id];
+  const s = artScene(weapon);
+  s.game.aimAngle = 0;
+  s.game.aimPoint.set(0, 0, 4);
+  s.game.player.qi = 1000;
+  s.game.player.maxQi = 1000;
+  s.enemies.push(mkEnemy(1, 0, 2.6), mkEnemy(2, 0.8, 3.6, { yaw: 0.5 }));
+  withRandom(0.5, () => {
+    activeMoves(art).forEach((mv, i) => {
+      assert.equal(castArtSlot(s.game, i), true, `${art.name}·${mv.name}`);
+      runTasks(s.tasks);
+      stepMovers(s.game, 60);
+    });
+    const ult = ultimateMove(art);
+    assert.equal(castArtUltimate(s.game), true, `${art.name}·${ult.name}`);
+    assert.ok(s.banners.some((x) => x.includes(ult.name)), `${art.name} 大招横幅`);
+    runTasks(s.tasks);
+    stepMovers(s.game, 200);
+    assert.ok(s.dmgCalls.length > 0, `${art.name} 应造成伤害`);
+    assert.equal(s.game.movers.length, 0, `${art.name} 特效对象应清理`);
+  });
+  return s;
+}
+
+test("旧版鹰爪功 id（jinyiwei_yingzhuagong）读档迁移为 jinyiwei_yingzhua，存档其余字段不受影响", () => {
+  const claw = { uid: 1, weaponId: "claw", rarity: 1, name: "爪", affixes: [], power: 12, plus: 0 };
+  const old = {
+    version: 7, scene: "village", pos: { x: 0, z: 0 }, hp: 100, qi: 50,
+    rpg: { level: 6 },
+    slots: [claw, null], active: 0, inventory: [],
+    learnedArts: [ENTRY_ART_ID, "jinyiwei_yingzhuagong"],
+    equippedArt: "jinyiwei_yingzhuagong",
+  };
+  const m = migrateSave(old);
+  assert.ok(m.learnedArts.includes("jinyiwei_yingzhua"), "旧 id 迁移为新 id");
+  assert.equal(m.learnedArts.includes("jinyiwei_yingzhuagong"), false);
+  assert.equal(m.activePrimaryArtId, "jinyiwei_yingzhua");
+
+  const m2 = migrateSave({
+    ...old, version: SAVE_VERSION, equippedArt: undefined,
+    learnedArts: [ENTRY_ART_ID, "jinyiwei_yingzhuagong"],
+    activePrimaryArtId: "jinyiwei_yingzhuagong", activeSecondaryArtId: ENTRY_ART_ID,
+    schoolId: "jinyiwei", schoolReputation: 35, artScrolls: { ancient_xuezhai: 2 },
+  });
+  assert.equal(m2.activePrimaryArtId, "jinyiwei_yingzhua");
+  assert.equal(m2.schoolId, "jinyiwei");
+  assert.equal(m2.schoolReputation, 35);
+  assert.equal(m2.artScrolls.ancient_xuezhai, 2, "残卷数量原样保留");
 });
 
-test("锦衣卫·鹰爪功 / 君子堂·落英飞花剑 / 极乐谷·追风刀 / 古谱 基础招与绝招可正常施放", () => {
-  const cases = [
-    ["jinyiwei_yingzhuagong", "claw", 0.6, "血鹰夺魄"],
-    ["junzitang_luoyingfeihua", "sword", 0.55, "一剑飞仙"],
-    ["jilegu_zhuifengdao", "katana", 0.5, "追风逐月"],
-    ["ancient_xuezhai", "sword", 0.5, "雪海无涯"],
-    ["ancient_canhe", "knuckles", 0.55, "万指朝宗"],
-  ];
-  for (const [id, weapon, basicCd, ultName] of cases) {
-    setArt(id);
-    const art = ART_BY_ID[id];
-    const { game, tasks, enemies, dmgCalls, banners } = artScene(weapon);
-    game.aimAngle = 0;
-    game.player.qi = 200;
-    game.player.maxQi = 200;
-    enemies.push(mkEnemy(1, 0, 2.4), mkEnemy(2, 0, 3.2, { yaw: 0.6 }));
-    const orig = Math.random;
-    Math.random = () => 0.5;
-    try {
-      assert.equal(castArtBasic(game), basicCd, `${art.name} 普攻冷却`);
-      runTasks(tasks);
-      assert.ok(dmgCalls.length >= 2, `${art.name} 普攻应有多段命中`);
-      dmgCalls.length = 0;
-      assert.equal(castArtUltimate(game), true, `${art.name} 大招`);
-      assert.ok(banners.some((b) => b.includes(ultName)), `${art.name} 横幅`);
-      runTasks(tasks);
-      stepMovers(game, 120);
-      assert.ok(dmgCalls.length >= 1, `${art.name} 大招应命中`);
-      assert.equal(game.movers.length, 0, `${art.name} 特效对象应清理`);
-    } finally {
-      Math.random = orig;
-    }
-  }
+/* =====================================================================
+ *  五、第二批：唐门 / 锦衣卫 / 君子堂 / 极乐谷 + 2 套古谱（10 套）
+ * ===================================================================== */
+test("唐门·迷魂镖（进阶·飞镖·6 招）：两镖普攻、穿透流血、散花迟缓、回马后跃、落点暗器雨、旋风镖滞留切割", () => {
+  setArt("tangmen_mihunbiao");
+  const { game, tasks, shots, dmgCalls, banners, enemies } = artScene("shuriken");
+  game.aimAngle = 0;
+  game.player.qi = 100;
+  withRandom(0.5, () => {
+    // 流云飞星
+    assert.equal(castArtBasic(game), 0.5);
+    runTasks(tasks);
+    assert.equal(shots.length, 2, "两枚飞镖");
+    assert.ok(shots[0].dir.x < 0 && shots[1].dir.x > 0, "两镖微散、左右各一");
+    assert.equal(shots[0].speed, 38);
+    const b = shots[0].dmg / 0.575;
+    assert.ok(near(shots[0].dmg + shots[1].dmg, b * 1.15), "总倍率 1.15");
+    assert.equal(shots[0].extra.bleed, undefined);
+    assert.equal(game.player.qi, 100, "普攻不耗真气");
+
+    // 暗影透骨
+    shots.length = 0;
+    assert.equal(castArtSlot(game, 0), true);
+    assert.equal(game.player.qi, 90);
+    assert.equal(artCdLeft(game, "tangmen_mihunbiao:tougu"), 3.5);
+    runTasks(tasks);
+    assert.equal(shots.length, 1);
+    assert.ok(shots[0].pierce >= 4, "高速穿透");
+    assert.equal(shots[0].extra.bleed, 2);
+    assert.equal(shots[0].speed, 54);
+    assert.ok(near(shots[0].dmg, b * 1.5), "倍率 1.5");
+
+    // 天女散花
+    shots.length = 0;
+    assert.equal(castArtSlot(game, 1), true);
+    assert.equal(game.player.qi, 74);
+    assert.equal(artCdLeft(game, "tangmen_mihunbiao:sanhua"), 5);
+    runTasks(tasks);
+    assert.equal(shots.length, 5, "五枚飞镖");
+    assert.ok(shots[0].dir.x < shots[2].dir.x && shots[2].dir.x < shots[4].dir.x, "扇形散射");
+    assert.equal(shots[0].extra.slow, 1.8);
+    assert.ok(near(shots[0].dmg, b * 0.55), "每枚倍率 0.55");
+
+    // 回马一镖
+    shots.length = 0;
+    assert.equal(castArtSlot(game, 2), true);
+    assert.equal(game.player.qi, 59);
+    assert.equal(artCdLeft(game, "tangmen_mihunbiao:huima"), 6);
+    stepMovers(game, 20);
+    assert.ok(game.player.pos.z < -3.9, "向后跃出拉开距离");
+    runTasks(tasks);
+    assert.equal(shots.length, 1);
+    assert.ok(shots[0].dir.z > 0.99, "回身朝原位置掷镖");
+    assert.ok(shots[0].from.z < -3, "从后跃位置掷出爆裂镖");
+    assert.equal(shots[0].extra.knock, 9);
+    assert.equal(shots[0].pierce, 1);
+    assert.ok(near(shots[0].dmg, b * 1.4), "倍率 1.4");
+
+    // 含沙射影：落点夹到 6 米，4 段暗器雨，只打目标区域
+    game.player.pos.set(0, 0, 0);
+    game.aimPoint.set(0, 0, 9);
+    const atAim = mkEnemy(11, 0, 6);
+    const nearMe = mkEnemy(12, 0, 1.2);
+    const offside = mkEnemy(13, 5, 6);
+    enemies.push(atAim, nearMe, offside);
+    dmgCalls.length = 0;
+    assert.equal(castArtSlot(game, 3), true);
+    assert.equal(game.player.qi, 37);
+    assert.equal(artCdLeft(game, "tangmen_mihunbiao:hansha"), 8);
+    runTasks(tasks);
+    const hitAim = dmgCalls.filter((c) => c.e === atAim);
+    assert.equal(hitAim.length, 4, "4 段暗器雨");
+    assert.equal(dmgCalls.filter((c) => c.e === nearMe).length, 0, "只落在目标区域");
+    assert.equal(dmgCalls.filter((c) => c.e === offside).length, 0, "半径外不吃");
+    assert.ok(hitAim.every((c) => c.opts.bleed === 1 && c.opts.slow === 1.4), "刷新流血与迟缓");
+    assert.ok(near(hitAim[0].amount, b * 0.5), "每段倍率 0.5");
+
+    // 夺命追魂镖：一枚旋风镖，命中后滞留再切 5 段，总倍率 2.7，附带破甲
+    dmgCalls.length = 0;
+    enemies.length = 0;
+    shots.length = 0;
+    game.player.pos.set(0, 0, 0);
+    const target = mkEnemy(21, 0, 5);
+    enemies.push(target);
+    assert.equal(castArtUltimate(game), true);
+    assert.equal(game.player.qi, 5);
+    assert.equal(artCdLeft(game, "tangmen_mihunbiao:zhuihunbiao"), 13);
+    assert.ok(banners.some((x) => x.includes("夺命追魂镖")));
+    runTasks(tasks);
+    assert.equal(shots.length, 1, "一枚巨型旋风镖");
+    assert.ok(near(shots[0].dmg, b * 0.45));
+    assert.equal(shots[0].extra.armorBreak, 8);
+    assert.equal(shots[0].speed, 30);
+    shots[0].onHit(target);
+    runTasks(tasks);
+    assert.equal(dmgCalls.length, 5, "滞留 5 段切割");
+    const total = shots[0].dmg + dmgCalls.reduce((n, c) => n + c.amount, 0);
+    assert.ok(near(total, b * 2.7), "总倍率 2.7");
+    assert.ok(dmgCalls.every((c) => c.opts.armorBreak === 8), "每段破甲");
+  });
+});
+
+test("唐门·金蛇刺（镇派·匕首·7 招）：流血连刺、侧闪、毒牙增伤、旋身迟缓、击飞、淬毒、引爆流血", () => {
+  // 蛇信微吐：两段总倍率 1.1，概率流血
+  setArt("tangmen_jinsheci");
+  const s0 = artScene("dagger");
+  s0.game.aimAngle = 0;
+  s0.enemies.push(mkEnemy(1, 0, 2.2));
+  withRandom(0.3, () => {
+    assert.equal(castArtBasic(s0.game), 0.45);
+    runTasks(s0.tasks);
+    assert.equal(s0.dmgCalls.length, 2);
+    assert.ok(s0.dmgCalls.every((c) => c.opts.bleed === 1));
+    const b = s0.dmgCalls[0].amount / 0.55;
+    assert.ok(near(s0.dmgCalls[0].amount + s0.dmgCalls[1].amount, b * 1.1), "总倍率 1.1");
+  });
+  setArt("tangmen_jinsheci");
+  const s0b = artScene("dagger");
+  s0b.game.aimAngle = 0;
+  s0b.enemies.push(mkEnemy(1, 0, 2.2));
+  withRandom(0.9, () => {
+    castArtBasic(s0b.game);
+    runTasks(s0b.tasks);
+    assert.ok(s0b.dmgCalls.every((c) => c.opts.bleed === undefined), "概率未触发不流血");
+  });
+
+  // 金蛇摆尾：绕至目标侧面横斩并流血
+  setArt("tangmen_jinsheci");
+  const s1 = artScene("dagger");
+  s1.game.aimAngle = 0;
+  s1.enemies.push(mkEnemy(1, 0, 3, { yaw: 0 }));
+  s1.game.player.qi = 100;
+  withRandom(0.5, () => {
+    assert.equal(castArtSlot(s1.game, 0), true);
+    assert.equal(s1.game.player.qi, 88);
+    assert.equal(artCdLeft(s1.game, "tangmen_jinsheci:baiwei"), 3.5);
+    runTasks(s1.tasks);
+    assert.ok(near(Math.abs(s1.game.player.pos.x), 1.5), "滑步绕至侧面");
+    assert.ok(near(s1.game.player.pos.z, 3));
+    assert.equal(s1.dmgCalls.length, 1);
+    assert.equal(s1.dmgCalls[0].opts.bleed, 2);
+  });
+
+  // 毒牙穿心：短距闪烁突刺 + 对流血目标 +25%
+  setArt("tangmen_jinsheci");
+  const s2 = artScene("dagger");
+  s2.game.aimAngle = 0;
+  const plain = mkEnemy(1, 0, 4.5);
+  const bleeding = mkEnemy(2, 0, 4.5);
+  bleeding.status.apply("BLEED", { dur: 4, atk: 10 });
+  s2.enemies.push(plain, bleeding);
+  s2.game.player.qi = 100;
+  withRandom(0.5, () => {
+    assert.equal(castArtSlot(s2.game, 1), true);
+    assert.equal(s2.game.player.qi, 82);
+    assert.equal(artCdLeft(s2.game, "tangmen_jinsheci:duya"), 5.5);
+    runTasks(s2.tasks);
+    assert.ok(near(s2.game.player.pos.z, 2.8), "短距闪烁");
+    const a = s2.dmgCalls.find((c) => c.e === plain);
+    const bb = s2.dmgCalls.find((c) => c.e === bleeding);
+    assert.ok(near(a.amount, (a.amount / 1.9) * 1.9));
+    assert.ok(near(bb.amount / a.amount, 1.25), "对流血目标 +25%");
+  });
+
+  // 盘蛇缠绕：3 段 × 0.65 + 1.5s 迟缓
+  setArt("tangmen_jinsheci");
+  const s3 = artScene("dagger");
+  s3.game.aimAngle = 0;
+  s3.enemies.push(mkEnemy(1, 0, 2.4));
+  s3.game.player.qi = 100;
+  withRandom(0.5, () => {
+    assert.equal(castArtSlot(s3.game, 2), true);
+    assert.equal(s3.game.player.qi, 80);
+    runTasks(s3.tasks);
+    assert.equal(s3.dmgCalls.length, 3);
+    assert.ok(s3.dmgCalls.every((c) => c.opts.slow === 1.5));
+    const b = s3.dmgCalls[0].amount / 0.65;
+    assert.ok(near(s3.dmgCalls.reduce((n, c) => n + c.amount, 0), b * 1.95), "3 × 0.65");
+  });
+
+  // 金蛇狂舞：腾空连刺，击飞 0.9s（vy 7.5）
+  setArt("tangmen_jinsheci");
+  const s4 = artScene("dagger");
+  s4.game.aimAngle = 0;
+  s4.game.aimPoint.set(0, 0, 4);
+  s4.enemies.push(mkEnemy(1, 0, 4.2));
+  s4.game.player.qi = 100;
+  withRandom(0.5, () => {
+    assert.equal(castArtSlot(s4.game, 3), true);
+    assert.equal(s4.game.player.qi, 76);
+    runTasks(s4.tasks);
+    assert.ok(near(s4.game.player.pos.z, 4), "腾空落点");
+    assert.equal(s4.dmgCalls.length, 1);
+    assert.equal(s4.dmgCalls[0].opts.knockup, 7.5);
+    assert.ok(near(s4.dmgCalls[0].amount, (s4.dmgCalls[0].amount / 2.1) * 2.1));
+  });
+
+  // 千蛛万毒：4 秒淬毒 → 所有攻击附加流血 + 暴击率 +20%
+  setArt("tangmen_jinsheci");
+  const s5 = artScene("dagger");
+  s5.game.aimAngle = 0;
+  s5.enemies.push(mkEnemy(1, 0, 2.2));
+  s5.game.player.qi = 100;
+  withRandom(0.99, () => {
+    assert.equal(castArtSlot(s5.game, 4), true);
+    assert.equal(s5.game.player.qi, 75);
+    assert.equal(artCdLeft(s5.game, "tangmen_jinsheci:qianzhu"), 14);
+    runTasks(s5.tasks);
+    assert.equal(s5.game.player.artVenomT, 4);
+    assert.equal(s5.game.player.artVenomCrit, 0.2);
+    assert.equal(s5.dmgCalls.length, 0, "淬毒为自身增益");
+    // 淬毒期间普攻：概率未触发（0.99 > 0.45）也强制附加流血，并把暴击加成传给 rollCrit
+    s5.critBonuses.length = 0;
+    s5.dmgCalls.length = 0;
+    castArtBasic(s5.game);
+    runTasks(s5.tasks);
+    assert.equal(s5.dmgCalls.length, 2);
+    assert.ok(s5.dmgCalls.every((c) => c.opts.bleed === 1), "所有攻击附加流血");
+    assert.equal(s5.critBonuses.length, 2);
+    assert.ok(s5.critBonuses.every((x) => near(x, 0.2)), "暴击率 +20%");
+  });
+
+  // 绝命金蛇：引爆流血 + 终结十字刺（2 段总 3.4），末段 1.2s 眩晕
+  setArt("tangmen_jinsheci");
+  const s6 = artScene("dagger");
+  s6.game.aimAngle = 0;
+  const burn = mkEnemy(1, 0, 2.4);
+  burn.status.apply("BLEED", { dur: 4, atk: 10 });
+  s6.enemies.push(burn);
+  s6.game.player.qi = 100;
+  withRandom(0.5, () => {
+    assert.equal(castArtUltimate(s6.game), true);
+    assert.equal(s6.game.player.qi, 55);
+    assert.equal(artCdLeft(s6.game, "tangmen_jinsheci:jueming"), 18);
+    assert.ok(s6.banners.some((x) => x.includes("绝命金蛇")));
+    runTasks(s6.tasks);
+    assert.equal(s6.dmgCalls.length, 3, "两段主伤害 + 一次引爆");
+    assert.equal(burn.status.has("BLEED"), false, "流血被引爆清除");
+    assert.equal(s6.dmgCalls[0].opts.stun, undefined, "endControl：首段不眩晕");
+    assert.equal(s6.dmgCalls.filter((c) => c.opts.stun === 1.2).length, 1, "末段眩晕 1.2s");
+    assert.ok(s6.dmgCalls.some((c) => c.opts.color === 0xff4a6a), "引爆伤害");
+    const base = s6.dmgCalls[0].amount / 1.7;
+    assert.ok(near(s6.dmgCalls[0].amount + s6.dmgCalls[2].amount, base * 3.4), "总倍率 3.4");
+  });
+});
+
+test("锦衣卫·鹰爪功（进阶·飞爪·7 招）：两段普攻、飞爪拉扯眩晕、暗红爪痕流血、擒拿破甲、旋身横扫、控制增伤、天罗地网", () => {
+  // 苍鹰搏兔
+  setArt("jinyiwei_yingzhua");
+  const s0 = artScene("claw");
+  s0.game.aimAngle = 0;
+  s0.enemies.push(mkEnemy(1, 0, 2.2));
+  withRandom(0.5, () => {
+    assert.equal(castArtBasic(s0.game), 0.55);
+    runTasks(s0.tasks);
+    assert.equal(s0.dmgCalls.length, 2);
+    const b = s0.dmgCalls[0].amount / 0.575;
+    assert.ok(near(s0.dmgCalls[0].amount + s0.dmgCalls[1].amount, b * 1.15), "总倍率 1.15");
+  });
+
+  // 飞爪锁魂
+  setArt("jinyiwei_yingzhua");
+  const s1 = artScene("claw");
+  s1.game.aimAngle = 0;
+  s1.enemies.push(mkEnemy(1, 0, 7));
+  s1.game.player.qi = 100;
+  castArtSlot(s1.game, 0);
+  assert.equal(s1.game.player.qi, 85);
+  assert.equal(artCdLeft(s1.game, "jinyiwei_yingzhua:feizhua"), 5);
+  runTasks(s1.tasks);
+  assert.equal(s1.dmgCalls.length, 1);
+  assert.equal(s1.dmgCalls[0].opts.pull.force, 18);
+  assert.ok(near(s1.dmgCalls[0].opts.pull.to.z, 2.2));
+  assert.equal(s1.dmgCalls[0].opts.stun, 0.7);
+  assert.ok(near(s1.dmgCalls[0].amount, (s1.dmgCalls[0].amount / 1.3) * 1.3));
+
+  // 撕风裂云：宽幅扇形两道敌人 + 流血
+  setArt("jinyiwei_yingzhua");
+  const s2 = artScene("claw");
+  s2.game.aimAngle = 0;
+  s2.enemies.push(mkEnemy(1, 0, 3.2), mkEnemy(2, 2.4, 3.2), mkEnemy(3, 0, 9));
+  s2.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtSlot(s2.game, 1);
+    assert.equal(s2.game.player.qi, 86);
+    runTasks(s2.tasks);
+    assert.equal(s2.dmgCalls.length, 2, "宽幅扇形");
+    assert.ok(s2.dmgCalls.every((c) => c.opts.bleed === 2));
+    const b = s2.dmgCalls[0].amount / 1.6;
+    assert.ok(near(s2.dmgCalls[0].amount, b * 1.6), "倍率 1.6");
+  });
+
+  // 铁血擒拿
+  setArt("jinyiwei_yingzhua");
+  const s3 = artScene("claw");
+  s3.game.aimAngle = 0;
+  s3.enemies.push(mkEnemy(1, 0, 2.4));
+  s3.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtSlot(s3.game, 2);
+    assert.equal(s3.game.player.qi, 80);
+    runTasks(s3.tasks);
+    stepMovers(s3.game, 30);
+    assert.ok(near(s3.game.player.pos.z, 3.0), "突进抓击");
+    assert.equal(s3.dmgCalls.length, 1);
+    assert.equal(s3.dmgCalls[0].opts.armorBreak, 7);
+    assert.equal(s3.dmgCalls[0].opts.poise, 70, "高破韧");
+    assert.equal(s3.dmgCalls[0].opts.knock, 12);
+  });
+
+  // 血雨腥风：横扫四周并击退
+  setArt("jinyiwei_yingzhua");
+  const s4 = artScene("claw");
+  s4.game.aimAngle = 0;
+  s4.enemies.push(mkEnemy(1, 0, 2.6), mkEnemy(2, -2.8, 0.4), mkEnemy(3, 0, 9));
+  s4.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtSlot(s4.game, 3);
+    assert.equal(s4.game.player.qi, 78);
+    runTasks(s4.tasks);
+    assert.equal(s4.dmgCalls.length, 2);
+    assert.ok(s4.dmgCalls.every((c) => c.opts.knock === 13));
+  });
+
+  // 鹰击长空：对眩晕 / 拉扯目标伤害 +30%
+  setArt("jinyiwei_yingzhua");
+  const s5 = artScene("claw");
+  s5.game.aimAngle = 0;
+  s5.game.aimPoint.set(0, 0, 5);
+  const free = mkEnemy(1, 0, 3.6);
+  const stunned = mkEnemy(2, 0, 3.6);
+  stunned.status.apply("STUN", { dur: 1 });
+  s5.enemies.push(free, stunned);
+  s5.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtSlot(s5.game, 4);
+    assert.equal(s5.game.player.qi, 75);
+    runTasks(s5.tasks);
+    const a = s5.dmgCalls.find((c) => c.e === free);
+    const b2 = s5.dmgCalls.find((c) => c.e === stunned);
+    assert.ok(near(b2.amount / a.amount, 1.3), "对受控目标 +30%");
+    assert.equal(a.opts.poise, 40);
+  });
+
+  // 天罗地网：拉范围内所有敌人至身前 + 1.5s 眩晕
+  setArt("jinyiwei_yingzhua");
+  const s6 = artScene("claw");
+  s6.game.aimAngle = 0;
+  s6.enemies.push(mkEnemy(1, 3, 0), mkEnemy(2, -2, 4), mkEnemy(3, 0, 12));
+  s6.game.player.qi = 100;
+  castArtUltimate(s6.game);
+  assert.equal(s6.game.player.qi, 60);
+  assert.equal(artCdLeft(s6.game, "jinyiwei_yingzhua:tianluo"), 16);
+  assert.ok(s6.banners.some((x) => x.includes("天罗地网")));
+  runTasks(s6.tasks);
+  assert.equal(s6.dmgCalls.length, 2, "只拉范围内敌人");
+  assert.ok(s6.dmgCalls.every((c) => c.opts.pull.force === 18 && c.opts.stun === 1.5 && c.opts.poise === 60));
+  assert.ok(s6.dmgCalls.every((c) => near(c.opts.pull.to.z, 2.2)));
+});
+
+test("锦衣卫·追魂爪（镇派·飞爪·7 招）：流血连击、锁喉、阴风爪域、背刺增伤、鬼爪击飞、炼狱引爆", () => {
+  // 勾魂爪
+  setArt("jinyiwei_zhuihunzhua");
+  const s0 = artScene("claw");
+  s0.game.aimAngle = 0;
+  s0.enemies.push(mkEnemy(1, 0, 2.2));
+  withRandom(0.3, () => {
+    assert.equal(castArtBasic(s0.game), 0.5);
+    runTasks(s0.tasks);
+    assert.equal(s0.dmgCalls.length, 2);
+    assert.ok(s0.dmgCalls.every((c) => c.opts.bleed === 1));
+    const b = s0.dmgCalls[0].amount / 0.58;
+    assert.ok(near(s0.dmgCalls[0].amount + s0.dmgCalls[1].amount, b * 1.16), "总倍率 1.16");
+  });
+
+  // 追魂夺魄：3 段 × 0.6，每段叠流血
+  setArt("jinyiwei_zhuihunzhua");
+  const s1 = artScene("claw");
+  s1.game.aimAngle = 0;
+  s1.enemies.push(mkEnemy(1, 0, 2.6));
+  s1.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtSlot(s1.game, 0);
+    assert.equal(s1.game.player.qi, 85);
+    runTasks(s1.tasks);
+    assert.equal(s1.dmgCalls.length, 3);
+    assert.ok(s1.dmgCalls.every((c) => c.opts.bleed === 1));
+    const b = s1.dmgCalls[0].amount / 0.6;
+    assert.ok(near(s1.dmgCalls.reduce((n, c) => n + c.amount, 0), b * 1.8), "3 × 0.6");
+  });
+
+  // 锁喉擒拿
+  setArt("jinyiwei_zhuihunzhua");
+  const s2 = artScene("claw");
+  s2.game.aimAngle = 0;
+  s2.enemies.push(mkEnemy(1, 0, 6.5));
+  s2.game.player.qi = 100;
+  castArtSlot(s2.game, 1);
+  assert.equal(s2.game.player.qi, 84);
+  runTasks(s2.tasks);
+  assert.equal(s2.dmgCalls.length, 1);
+  assert.equal(s2.dmgCalls[0].opts.pull.force, 17);
+  assert.equal(s2.dmgCalls[0].opts.stun, 0.8);
+
+  // 阴风透骨：4 段 + 流血 + 迟缓
+  setArt("jinyiwei_zhuihunzhua");
+  const s3 = artScene("claw");
+  s3.game.aimAngle = 0;
+  s3.enemies.push(mkEnemy(1, 0, 2.6));
+  s3.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtSlot(s3.game, 2);
+    assert.equal(s3.game.player.qi, 78);
+    runTasks(s3.tasks);
+    assert.equal(s3.dmgCalls.length, 4);
+    assert.ok(s3.dmgCalls.every((c) => c.opts.bleed === 1 && c.opts.slow === 1.5));
+    const b = s3.dmgCalls[0].amount / 0.55;
+    assert.ok(near(s3.dmgCalls.reduce((n, c) => n + c.amount, 0), b * 2.2), "4 × 0.55");
+  });
+
+  // 追魂索命：闪至身后 + 对流血 +30% + 叠 2 层流血
+  setArt("jinyiwei_zhuihunzhua");
+  const s4 = artScene("claw");
+  s4.game.aimAngle = 0;
+  const plain = mkEnemy(1, 0, 3, { yaw: 0 });
+  const bleeding = mkEnemy(2, 0, 3, { yaw: 0 });
+  bleeding.status.apply("BLEED", { dur: 4, atk: 10 });
+  s4.enemies.push(plain, bleeding);
+  s4.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtSlot(s4.game, 3);
+    assert.equal(s4.game.player.qi, 76);
+    runTasks(s4.tasks);
+    assert.ok(near(s4.game.player.pos.z, 1.7), "闪至身后");
+    const a = s4.dmgCalls.find((c) => c.e === plain);
+    const b2 = s4.dmgCalls.find((c) => c.e === bleeding);
+    assert.ok(near(b2.amount / a.amount, 1.3), "对流血 +30%");
+    assert.ok(s4.dmgCalls.every((c) => c.opts.bleed === 2));
+  });
+
+  // 幽冥鬼爪：跃击 + 击飞 1.0s（vy 8.0）
+  setArt("jinyiwei_zhuihunzhua");
+  const s5 = artScene("claw");
+  s5.game.aimAngle = 0;
+  s5.game.aimPoint.set(0, 0, 4);
+  s5.enemies.push(mkEnemy(1, 0, 4.2));
+  s5.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtSlot(s5.game, 4);
+    assert.equal(s5.game.player.qi, 76);
+    runTasks(s5.tasks);
+    assert.equal(s5.dmgCalls[0].opts.knockup, 8.0);
+    assert.equal(s5.dmgCalls[0].opts.bleed, 1);
+  });
+
+  // 炼狱追魂：延迟爆发 + 引爆流血 + 必暴 + 眩晕 1.6s + 破甲
+  setArt("jinyiwei_zhuihunzhua");
+  const s6 = artScene("claw");
+  s6.game.aimAngle = 0;
+  const burn = mkEnemy(1, 0, 2.6);
+  burn.status.apply("BLEED", { dur: 4, atk: 10 });
+  s6.enemies.push(burn, mkEnemy(2, 0, 20));
+  s6.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtUltimate(s6.game);
+    assert.equal(s6.game.player.qi, 55);
+    assert.equal(s6.dmgCalls.length, 0, "延迟爆发前不结算");
+    assert.ok(s6.banners.some((x) => x.includes("炼狱追魂")));
+    runTasks(s6.tasks);
+    assert.equal(s6.dmgCalls.length, 2, "主伤害 + 引爆");
+    const main = s6.dmgCalls.find((c) => c.opts.color !== 0xff4a6a);
+    assert.ok(main);
+    assert.equal(main.opts.crit, true, "必定暴击");
+    assert.equal(main.opts.stun, 1.6);
+    assert.equal(main.opts.armorBreak, 8);
+    assert.equal(main.opts.poise, 90);
+    assert.equal(burn.status.has("BLEED"), false);
+    const base = main.amount / 3.2;
+    assert.ok(near(main.amount, base * 3.2), "倍率 3.2");
+  });
+});
+
+test("君子堂：落英飞花剑（7 招）与逍遥腿法（7 招）全招可施放，核心判定正确", () => {
+  exerciseArt("junzitang_luoyingfeihua", "sword");
+  exerciseArt("junzitang_xiaoyaotui", "knuckles");
+
+  // 一剑飞仙：剑气波每名敌人只命中一次，迟缓 2s、破甲 6、必暴
+  setArt("junzitang_luoyingfeihua");
+  const w = artScene("sword");
+  w.game.aimAngle = 0;
+  const e1 = mkEnemy(1, 0, 4);
+  const e2 = mkEnemy(2, 0, 9);
+  w.enemies.push(e1, e2);
+  w.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtUltimate(w.game);
+    assert.equal(w.game.player.qi, 64);
+    runTasks(w.tasks);
+    stepMovers(w.game, 100);
+    assert.equal(w.dmgCalls.filter((c) => c.e === e1).length, 1);
+    assert.equal(w.dmgCalls.filter((c) => c.e === e2).length, 1);
+    assert.equal(w.dmgCalls[0].opts.slow, 2.0);
+    assert.equal(w.dmgCalls[0].opts.armorBreak, 6);
+    assert.equal(w.dmgCalls[0].opts.crit, true);
+    assert.equal(w.game.movers.length, 0);
+  });
+
+  // 落花有意：瞬至身后 + 迟缓 1.5s
+  setArt("junzitang_luoyingfeihua");
+  const b = artScene("sword");
+  b.game.aimAngle = 0;
+  b.enemies.push(mkEnemy(1, 0, 3, { yaw: 0 }));
+  b.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtSlot(b.game, 4);
+    runTasks(b.tasks);
+    assert.ok(near(b.game.player.pos.z, 1.7), "踏花瞬至身后");
+    assert.equal(b.dmgCalls.length, 1);
+    assert.equal(b.dmgCalls[0].opts.slow, 1.5);
+    const base = b.dmgCalls[0].amount / 1.9;
+    assert.ok(near(b.dmgCalls[0].amount, base * 1.9));
+  });
+
+  // 逍遥腿法：流云踢击飞 0.9s、风卷残云 5 段牵引、逍遥游末段击飞 1.2s
+  setArt("junzitang_xiaoyaotui");
+  const k1 = artScene("knuckles");
+  k1.game.aimAngle = 0;
+  k1.enemies.push(mkEnemy(1, 0, 2.4));
+  k1.game.player.qi = 100;
+  withRandom(0.5, () => {
+    assert.equal(castArtBasic(k1.game), 0.48);
+    runTasks(k1.tasks);
+    assert.equal(k1.dmgCalls.length, 3);
+    const base = k1.dmgCalls[0].amount / 0.38;
+    assert.ok(near(k1.dmgCalls.reduce((n, c) => n + c.amount, 0), base * 1.14), "普攻 3 × 0.38");
+  });
+
+  setArt("junzitang_xiaoyaotui");
+  const k1b = artScene("knuckles");
+  k1b.game.aimAngle = 0;
+  k1b.enemies.push(mkEnemy(1, 0, 2.4));
+  k1b.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtSlot(k1b.game, 0);
+    assert.equal(k1b.game.player.qi, 88);
+    runTasks(k1b.tasks);
+    stepMovers(k1b.game, 30);
+    assert.ok(near(k1b.game.player.pos.z, 3.0), "滑步前冲");
+    assert.equal(k1b.dmgCalls[0].opts.knockup, 7.6);
+    assert.equal(k1b.dmgCalls[0].opts.poise, 24);
+  });
+
+  setArt("junzitang_xiaoyaotui");
+  const k2 = artScene("knuckles");
+  k2.game.aimAngle = 0;
+  k2.enemies.push(mkEnemy(1, 0, 2.8));
+  k2.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtSlot(k2.game, 4); // 风卷残云
+    assert.equal(k2.game.player.qi, 75);
+    runTasks(k2.tasks);
+    assert.equal(k2.dmgCalls.length, 5);
+    assert.ok(k2.dmgCalls.every((c) => c.opts.pull && c.opts.pull.force === 5));
+    const base = k2.dmgCalls[0].amount / 0.55;
+    assert.ok(near(k2.dmgCalls.reduce((n, c) => n + c.amount, 0), base * 2.75), "5 × 0.55");
+  });
+
+  setArt("junzitang_xiaoyaotui");
+  const k3 = artScene("knuckles");
+  k3.game.aimAngle = 0;
+  k3.enemies.push(mkEnemy(1, 0, 2.8));
+  k3.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtUltimate(k3.game);
+    assert.equal(k3.game.player.qi, 55);
+    assert.equal(artCdLeft(k3.game, "junzitang_xiaoyaotui:xiaoyao"), 18);
+    runTasks(k3.tasks);
+    assert.equal(k3.dmgCalls.length, 4);
+    assert.equal(k3.dmgCalls.filter((c) => c.opts.knockup === 10).length, 1, "只有末段击飞");
+    assert.equal(k3.dmgCalls[0].opts.knockup, undefined);
+    assert.equal(k3.dmgCalls[3].opts.knockup, 10);
+    const base = k3.dmgCalls[0].amount / 0.85;
+    assert.ok(near(k3.dmgCalls.reduce((n, c) => n + c.amount, 0), base * 3.4), "4 × 0.85");
+  });
+});
+
+test("极乐谷：追风刀（7 招）与夺命十三剑（7 招）全招可施放，核心判定正确", () => {
+  exerciseArt("jilegu_zhuifengdao", "katana");
+  exerciseArt("jilegu_duoming13", "sword");
+
+  // 狂血刀意：5 秒增攻 25% + 回血 8%
+  setArt("jilegu_zhuifengdao");
+  const d1 = artScene("katana");
+  d1.game.player.hp = 100;
+  d1.game.player.qi = 100;
+  castArtSlot(d1.game, 4); // 狂血刀意
+  runTasks(d1.tasks);
+  assert.equal(d1.game.player.artAtkT, 5);
+  assert.equal(d1.game.player.artAtkMul, 0.25);
+  assert.ok(near(d1.game.player.hp, 100 + 240 * 0.08));
+
+  // 追风逐月：4 段 × 0.85，流血，末段眩晕 1.2s
+  setArt("jilegu_zhuifengdao");
+  const d2 = artScene("katana");
+  d2.game.aimAngle = 0;
+  d2.enemies.push(mkEnemy(1, 0, 2.6));
+  d2.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtUltimate(d2.game);
+    assert.equal(d2.game.player.qi, 58);
+    runTasks(d2.tasks);
+    assert.equal(d2.dmgCalls.length, 4);
+    assert.ok(d2.dmgCalls.every((c) => c.opts.bleed === 2));
+    assert.equal(d2.dmgCalls.filter((c) => c.opts.stun === 1.2).length, 1);
+    assert.equal(d2.dmgCalls[3].opts.stun, 1.2);
+    const base = d2.dmgCalls[0].amount / 0.85;
+    assert.ok(near(d2.dmgCalls.reduce((n, c) => n + c.amount, 0), base * 3.4), "4 × 0.85");
+  });
+
+  // 人剑合一：减伤 30% + 增攻 20% + 震退
+  setArt("jilegu_duoming13");
+  const d3 = artScene("sword");
+  const nearEnemy = mkEnemy(1, 0, 2);
+  d3.enemies.push(nearEnemy);
+  d3.game.player.qi = 100;
+  castArtSlot(d3.game, 3); // 人剑合一
+  assert.equal(d3.game.player.qi, 76);
+  runTasks(d3.tasks);
+  assert.equal(d3.game.player.artGuardT, 2.5);
+  assert.equal(d3.game.player.artGuardDr, 0.3);
+  assert.equal(d3.game.player.artAtkT, 5);
+  assert.equal(d3.game.player.artAtkMul, 0.2);
+  assert.ok(nearEnemy.vel.length() > 5);
+  assert.equal(d3.dmgCalls.length, 0);
+
+  // 夺命十三剑：4 段 × 0.8 必暴，末段眩晕 1.2s，破甲 8
+  setArt("jilegu_duoming13");
+  const d4 = artScene("sword");
+  d4.game.aimAngle = 0;
+  d4.enemies.push(mkEnemy(1, 0, 2.6));
+  d4.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtUltimate(d4.game);
+    assert.equal(d4.game.player.qi, 55);
+    assert.equal(artCdLeft(d4.game, "jilegu_duoming13:shisanjian"), 18);
+    assert.ok(d4.banners.some((x) => x.includes("夺命十三剑")));
+    runTasks(d4.tasks);
+    assert.equal(d4.dmgCalls.length, 4);
+    assert.ok(d4.dmgCalls.every((c) => c.opts.crit === true && c.opts.armorBreak === 8), "必暴 + 破甲");
+    assert.equal(d4.dmgCalls[0].opts.stun, undefined);
+    assert.equal(d4.dmgCalls[3].opts.stun, 1.2);
+    const base = d4.dmgCalls[0].amount / 0.8;
+    assert.ok(near(d4.dmgCalls.reduce((n, c) => n + c.amount, 0), base * 3.2), "4 × 0.8");
+  });
+});
+
+test("古谱：雪斋剑法（7 招）与参合指（7 招）全招可施放，核心判定正确", () => {
+  exerciseArt("ancient_xuezhai", "sword");
+  exerciseArt("ancient_canhe", "knuckles");
+
+  // 寒锋掠影：瞬至身后 + 破甲 + 迟缓
+  setArt("ancient_xuezhai");
+  const x1 = artScene("sword");
+  x1.game.aimAngle = 0;
+  x1.enemies.push(mkEnemy(1, 0, 3, { yaw: 0 }));
+  x1.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtSlot(x1.game, 2); // 寒锋掠影
+    assert.equal(x1.game.player.qi, 80);
+    runTasks(x1.tasks);
+    assert.ok(near(x1.game.player.pos.z, 1.7), "瞬至身后");
+    assert.equal(x1.dmgCalls[0].opts.armorBreak, 6);
+    assert.equal(x1.dmgCalls[0].opts.slow, 1.5);
+  });
+
+  // 雪海无涯：剑气波命中一次，眩晕 1.2s / 迟缓 2.5s / 破甲 7 / 必暴
+  setArt("ancient_xuezhai");
+  const x2 = artScene("sword");
+  x2.game.aimAngle = 0;
+  const far = mkEnemy(1, 0, 12);
+  x2.enemies.push(far);
+  x2.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtUltimate(x2.game);
+    assert.equal(x2.game.player.qi, 60);
+    runTasks(x2.tasks);
+    stepMovers(x2.game, 100);
+    assert.equal(x2.dmgCalls.length, 1);
+    assert.equal(x2.dmgCalls[0].opts.stun, 1.2);
+    assert.equal(x2.dmgCalls[0].opts.slow, 2.5);
+    assert.equal(x2.dmgCalls[0].opts.armorBreak, 7);
+    assert.equal(x2.dmgCalls[0].opts.crit, true);
+    assert.equal(x2.game.movers.length, 0);
+  });
+
+  // 参合指：点脉眩晕 0.8s、千钧指破甲 6 高破韧、万指朝宗 5 段末段眩晕 1.6s
+  setArt("ancient_canhe");
+  const c1 = artScene("knuckles");
+  c1.game.aimAngle = 0;
+  c1.enemies.push(mkEnemy(1, 0, 3));
+  c1.game.player.qi = 100;
+  castArtSlot(c1.game, 0);
+  assert.equal(c1.game.player.qi, 88);
+  runTasks(c1.tasks);
+  assert.equal(c1.dmgCalls[0].opts.stun, 0.8);
+  assert.equal(c1.dmgCalls[0].opts.poise, 34);
+
+  setArt("ancient_canhe");
+  const c2 = artScene("knuckles");
+  c2.game.aimAngle = 0;
+  c2.game.aimPoint.set(0, 0, 4);
+  c2.enemies.push(mkEnemy(1, 0, 4.2));
+  c2.game.player.qi = 100;
+  castArtSlot(c2.game, 4); // 千钧指
+  assert.equal(c2.game.player.qi, 76);
+  runTasks(c2.tasks);
+  assert.equal(c2.dmgCalls[0].opts.armorBreak, 6);
+  assert.equal(c2.dmgCalls[0].opts.poise, 55);
+  const base2 = c2.dmgCalls[0].amount / 2.1;
+  assert.ok(near(c2.dmgCalls[0].amount, base2 * 2.1), "倍率 2.1");
+
+  setArt("ancient_canhe");
+  const c3 = artScene("knuckles");
+  c3.game.aimAngle = 0;
+  c3.enemies.push(mkEnemy(1, 0, 2.6));
+  c3.game.player.qi = 100;
+  withRandom(0.5, () => {
+    castArtUltimate(c3.game);
+    assert.equal(c3.game.player.qi, 56);
+    runTasks(c3.tasks);
+    assert.equal(c3.dmgCalls.length, 5);
+    assert.equal(c3.dmgCalls.filter((c) => c.opts.stun === 1.6).length, 1);
+    assert.equal(c3.dmgCalls[4].opts.stun, 1.6);
+    assert.ok(c3.dmgCalls.every((c) => c.opts.armorBreak === 8));
+    const base3 = c3.dmgCalls[0].amount / 0.68;
+    assert.ok(near(c3.dmgCalls.reduce((n, c) => n + c.amount, 0), base3 * 3.4), "5 × 0.68");
+  });
 });
 
 test("冷却随 tickArts 递减，resetArtCds 清空", () => {

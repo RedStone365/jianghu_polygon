@@ -2,7 +2,7 @@ import { createStore } from "zustand/vanilla";
 import { gameStore, statsFromItem, type Affix, type Stats, type WeaponItem } from "./items";
 import { RARITY, WEAPONS, type WeaponId } from "./palette";
 import { qiMaxBonus, regenMul, spentInsight, XINFA_MAX, type XinfaSlice } from "./xinfa";
-import { ART_BY_ID, ENTRY_ART_ID, SCHOOL_BY_ID, SCROLL_BY_ART } from "./SchoolsAndArtsConfig";
+import { ART_BY_ID, ENTRY_ART_ID, LEGACY_ART_ALIASES, SCHOOL_BY_ID, SCROLL_BY_ART } from "./SchoolsAndArtsConfig";
 
 export type SceneId = "village" | "wilderness" | "canyon" | "capital" | "temple";
 
@@ -391,7 +391,9 @@ const cleanCount = (v: unknown): Record<string, number> => {
  */
 const cleanArts = (v: unknown): string[] => {
   const out: string[] = [];
-  const add = (id: string) => {
+  const add = (raw: string) => {
+    // 旧版 id（如 jinyiwei_yingzhuagong）迁移为现行 id
+    const id = LEGACY_ART_ALIASES[raw] ?? raw;
     if (id in ART_BY_ID && !out.includes(id)) out.push(id);
   };
   if (Array.isArray(v)) {
@@ -417,10 +419,11 @@ const cleanScrolls = (v: unknown): Record<string, number> => {
 
 /** 绑定槽位清洗：必须已学会、已实装且与槽位兵器匹配，否则回落入门功法 */
 const cleanBind = (v: unknown, learned: string[], weaponId: WeaponId | null | undefined): string => {
-  if (typeof v === "string" && learned.includes(v)) {
-    const a = ART_BY_ID[v];
+  const id = typeof v === "string" ? (LEGACY_ART_ALIASES[v] ?? v) : null;
+  if (id && learned.includes(id)) {
+    const a = ART_BY_ID[id];
     if (a && a.playable !== false && a.skills?.length && weaponId && a.requiredWeaponTypes.includes(weaponId)) {
-      return v;
+      return id;
     }
   }
   return ENTRY_ART_ID;
@@ -524,7 +527,8 @@ export function migrateSave(raw: unknown): SaveData | null {
   let activePrimaryArtId = cleanBind(d.activePrimaryArtId ?? rpgIn.activePrimaryArtId, learnedArts, w0);
   let activeSecondaryArtId = cleanBind(d.activeSecondaryArtId ?? rpgIn.activeSecondaryArtId, learnedArts, w1);
   // v7 旧档只有 equippedArt：按兵器匹配自动挂载到主 / 副手，其余回落入门功法
-  const legacyEq = d.equippedArt ?? rpgIn.equippedArt;
+  const legacyRaw = d.equippedArt ?? rpgIn.equippedArt;
+  const legacyEq = typeof legacyRaw === "string" ? (LEGACY_ART_ALIASES[legacyRaw] ?? legacyRaw) : legacyRaw;
   if (typeof legacyEq === "string" && learnedArts.includes(legacyEq)) {
     const la = ART_BY_ID[legacyEq];
     if (la && la.playable !== false && la.skills?.length) {

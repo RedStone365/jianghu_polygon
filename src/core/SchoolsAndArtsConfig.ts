@@ -19,7 +19,7 @@ export type ArtId =
   | "emei_libieci" | "emei_yunvjian" | "emei_jindingmianzhang"
   | "gaibang_lianhuazhang" | "gaibang_dagoubang" | "gaibang_kusangbang"
   | "tangmen_mihunbiao" | "tangmen_jinsheci"
-  | "jinyiwei_yingzhuagong" | "jinyiwei_zhuihunzhua"
+  | "jinyiwei_yingzhua" | "jinyiwei_zhuihunzhua"
   | "junzitang_luoyingfeihua" | "junzitang_xiaoyaotui"
   | "jilegu_zhuifengdao" | "jilegu_duoming13"
   | "ancient_xuezhai" | "ancient_canhe";
@@ -46,7 +46,7 @@ export type ArtPattern =
 
 export type FxStyle =
   | "taiji-sword" | "taiji" | "staff" | "claw" | "dagger" | "petal" | "ice" | "lotus" | "bamboo"
-  | "basic" | "dart" | "blade";
+  | "basic" | "dart" | "blade" | "wind";
 
 export type MoveAnim = "slash" | "swipe" | "thrust" | "slam" | "cast" | "shoot";
 
@@ -98,6 +98,14 @@ export interface MartialArtSkill {
   spread?: number;
   speed?: number;
   pierce?: number;
+  /** shoot：命中后滞留原地，再追加切割段数（每段同样按 mult 结算） */
+  whirl?: number;
+  /** field：落点在准星指向的地面区域（超出 aimRange 则夹到最大距离） */
+  atAim?: boolean;
+  /** field atAim：落点距自身的最大距离（默认 5.5） */
+  aimRange?: number;
+  /** buff：淬毒状态 —— 持续期间所有攻击附加流血并提升暴击率 */
+  envenom?: { dur: number; crit: number };
   /** 位移距离（dash / leap / blink / feint 用） */
   dash?: number;
   dashDur?: number;
@@ -119,6 +127,8 @@ export interface MartialArtSkill {
   bonusVsBleed?: number;
   /** 对浮空目标额外倍率 */
   bonusVsAir?: number;
+  /** 对眩晕 / 拉扯 / 浮空（受控）目标额外倍率 */
+  bonusVsControl?: number;
   /** 引爆流血：额外倍率并清除目标流血 */
   detonateBleed?: number;
   /** 命中每段回复真气 */
@@ -826,54 +836,128 @@ const NEW_ARTS: ArtDef[] = [
     hint: "拜入唐门修习",
     skills: [
       {
-        id: "lianzhu", name: "连珠镖", kind: "basic",
-        desc: "指尖连发两镖，每镖倍率 0.45。",
-        cd: 0.55, qi: 0, pattern: "shoot", mult: 0.45, hits: 2, interval: 0.07,
-        spread: 0.02, speed: 36, shape: { kind: "rect", range: 12, width: 0.3 },
+        id: "liuyun", name: "流云飞星", kind: "basic",
+        desc: "连续掷出两枚暗器飞镖，总倍率 1.15，不耗真气。",
+        cd: 0.5, qi: 0, pattern: "shoot", mult: 0.575, hits: 2, interval: 0.06,
+        spread: 0.02, speed: 38, shape: { kind: "rect", range: 12, width: 0.3 },
         knock: 2, poise: 4, color: 0x9a7ad8, accent: 0xb8ffd0,
         style: "dart", anim: "shoot",
       },
       {
-        id: "mihunyan", name: "迷魂毒烟", kind: "active",
-        desc: "周身撒出毒烟 1.6 秒，四段伤害（每段 0.45）并迟缓 2 秒。",
-        cd: 7, qi: 18, pattern: "field", mult: 0.45, hits: 4, interval: 0.4,
-        shape: { kind: "circle", range: 3.8 },
-        knock: 2, poise: 4, slow: 2.0, color: 0x8f6ad8, accent: 0xb8ffd0,
-        style: "dart", anim: "cast",
-      },
-      {
-        id: "xiulizhen", name: "袖里针", kind: "active",
-        desc: "扇面射出三枚透骨针，每枚倍率 0.6，附加流血。",
-        cd: 4.5, qi: 12, pattern: "shoot", mult: 0.6, hits: 3, interval: 0.04,
-        spread: 0.11, speed: 40, shape: { kind: "rect", range: 13, width: 0.3 },
-        knock: 2, poise: 6, bleed: 1, color: 0x9a7ad8, accent: 0xd8ffb0,
+        id: "tougu", name: "暗影透骨", kind: "active",
+        desc: "直线高速穿透镖，倍率 1.5，可穿透多名敌人并附加流血。",
+        cd: 3.5, qi: 10, pattern: "shoot", mult: 1.5,
+        speed: 54, pierce: 4, shape: { kind: "rect", range: 15, width: 0.3 },
+        knock: 3, poise: 14, bleed: 2, color: 0x7a5ad0, accent: 0xc8ffb0,
         style: "dart", anim: "shoot",
       },
       {
-        id: "dusha", name: "毒砂掌", kind: "active",
-        desc: "近身拍出毒砂掌，倍率 1.4，迟缓 1.5 秒。",
-        cd: 5, qi: 14, pattern: "dash", mult: 1.4,
-        shape: { kind: "rect", range: 4.0, width: 0.9 },
-        dash: 2.6, dashDur: 0.12, dashMode: "forward", hitAt: "dest",
-        knock: 5, poise: 18, slow: 1.5, color: 0x8f6ad8, accent: 0xb8ffd0,
-        style: "dart", anim: "thrust",
-      },
-      {
-        id: "zimu", name: "子母镖", kind: "active",
-        desc: "四镖齐发，每镖倍率 0.55，破甲并穿透一人。",
-        cd: 6, qi: 18, pattern: "shoot", mult: 0.55, hits: 4, interval: 0.04,
-        spread: 0.065, speed: 38, pierce: 1, shape: { kind: "rect", range: 13, width: 0.3 },
-        knock: 3, poise: 8, armorBreak: 5, color: 0x9a7ad8, accent: 0xd8ffb0,
+        id: "sanhua", name: "天女散花", kind: "active",
+        desc: "前方扇形同时射出 5 枚飞镖，每枚倍率 0.55，附带 1.8 秒迟缓。",
+        cd: 5, qi: 16, pattern: "shoot", mult: 0.55, hits: 5, interval: 0.02,
+        spread: 0.17, speed: 36, shape: { kind: "rect", range: 12, width: 0.3 },
+        knock: 2, poise: 5, slow: 1.8, color: 0xa88ae8, accent: 0xd0ffe0,
         style: "dart", anim: "shoot",
       },
       {
-        id: "baoyu", name: "暴雨梨花", kind: "ultimate",
-        desc: "九枚毒镖如暴雨倾泻，每镖倍率 0.34，附眩晕 0.8 秒与迟缓 1.5 秒。",
-        cd: 16, qi: 38, pattern: "shoot", mult: 0.34, hits: 9, interval: 0.025,
-        spread: 0.13, speed: 42, shape: { kind: "rect", range: 15, width: 0.35 },
-        knock: 3, poise: 8, stun: 0.8, slow: 1.5, shake: 0.45,
-        color: 0x9a7ad8, accent: 0xe8ffb0, style: "dart", anim: "shoot",
-        banner: "暴 雨 梨 花",
+        id: "huima", name: "回马一镖", kind: "active",
+        desc: "向后跃出拉开距离，同时朝原位置掷出一枚爆裂镖，倍率 1.4 并击退。",
+        cd: 6, qi: 15, pattern: "shoot", mult: 1.4,
+        dash: 4.2, dashDur: 0.18, dashMode: "back", speed: 46, pierce: 1,
+        shape: { kind: "rect", range: 13, width: 0.4 },
+        knock: 9, poise: 24, color: 0x8f6ad8, accent: 0xffe08a,
+        style: "dart", anim: "shoot",
+      },
+      {
+        id: "hansha", name: "含沙射影", kind: "active",
+        desc: "在目标区域落下暗器雨持续 2 秒（4 段，每段 0.5），刷新流血与迟缓。",
+        cd: 8, qi: 22, pattern: "field", mult: 0.5, hits: 4, interval: 0.5,
+        atAim: true, aimRange: 6.0,
+        shape: { kind: "circle", range: 3.0 },
+        knock: 2, poise: 6, bleed: 1, slow: 1.4,
+        color: 0x7a5ad0, accent: 0xc8ffb0, style: "dart", anim: "cast",
+      },
+      {
+        id: "zhuihunbiao", name: "夺命追魂镖", kind: "ultimate",
+        desc: "蓄力掷出巨大旋风飞镖，命中目标后短暂滞留并造成多段切割，总倍率 2.7，附带破甲。",
+        cd: 13, qi: 32, pattern: "shoot", mult: 0.45, hits: 1, whirl: 5, interval: 0.11,
+        speed: 30, shape: { kind: "rect", range: 14, width: 0.45 },
+        knock: 4, poise: 12, armorBreak: 8,
+        color: 0x6a4ad0, accent: 0xe0ffcc, style: "dart", anim: "shoot",
+        shake: 0.5, hitstop: 0.05, banner: "夺 命 追 魂 镖",
+      },
+    ],
+  },
+  {
+    id: "tangmen_jinsheci",
+    schoolId: "tangmen",
+    name: "金蛇刺",
+    tier: "supreme",
+    requiredWeaponTypes: ["dagger"],
+    motto: "金蛇吐信，见血无痕",
+    style: "dagger",
+    color: 0xf2c14e,
+    hint: "唐门镇派武学 · 声望 100 解锁",
+    skills: [
+      {
+        id: "shexin", name: "蛇信微吐", kind: "basic",
+        desc: "极速双刺连击，倍率 1.1，不耗真气，有概率叠加流血。",
+        cd: 0.45, qi: 0, pattern: "strike", mult: 0.55, hits: 2, interval: 0.06,
+        shape: { kind: "sector", range: 2.7, arc: 1.15 },
+        knock: 1, poise: 5, bleed: 1, bleedChance: 0.45,
+        color: 0xf2c14e, accent: 0x8dff9a, style: "dagger", anim: "swipe",
+      },
+      {
+        id: "baiwei", name: "金蛇摆尾", kind: "active",
+        desc: "滑步绕至目标侧面横斩，倍率 1.5，附加流血。",
+        cd: 3.5, qi: 12, pattern: "blink", mult: 1.5,
+        shape: { kind: "sector", range: 3.2, arc: 2.3 },
+        dash: 1.5, dashMode: "side",
+        knock: 4, poise: 16, bleed: 2, color: 0xf2c14e, accent: 0xc8ffb0,
+        style: "dagger", anim: "slash",
+      },
+      {
+        id: "duya", name: "毒牙穿心", kind: "active",
+        desc: "短距闪烁突刺，倍率 1.9，对流血目标额外造成 25% 伤害。",
+        cd: 5.5, qi: 18, pattern: "blink", mult: 1.9,
+        shape: { kind: "rect", range: 4.2, width: 0.8 },
+        dash: 2.8, dashMode: "forward",
+        knock: 5, poise: 28, bleed: 1, bonusVsBleed: 1.25,
+        color: 0xf7d06a, accent: 0xa8ffb8, style: "dagger", anim: "thrust",
+        hitstop: 0.04,
+      },
+      {
+        id: "panshe", name: "盘蛇缠绕", kind: "active",
+        desc: "原地高速旋身双刃切割 3 次，每次倍率 0.65，附带 1.5 秒迟缓。",
+        cd: 6.5, qi: 20, pattern: "strike", mult: 0.65, hits: 3, interval: 0.12,
+        shape: { kind: "circle", range: 3.1 },
+        knock: 3, poise: 8, slow: 1.5, bleed: 1,
+        color: 0xe8b43a, accent: 0xc8ffb0, style: "dagger", anim: "swipe",
+      },
+      {
+        id: "kuangwu", name: "金蛇狂舞", kind: "active",
+        desc: "腾空连续刺击前方目标，倍率 2.1，附带 0.9 秒击飞。",
+        cd: 8, qi: 24, pattern: "leap", mult: 2.1,
+        shape: { kind: "circle", range: 3.2 },
+        dash: 4.6, dashDur: 0.4, knock: 3, poise: 34, knockup: 7.5, bleed: 1,
+        color: 0xffd166, accent: 0xfff0b0, style: "dagger", anim: "thrust",
+      },
+      {
+        id: "qianzhu", name: "千蛛万毒", kind: "active",
+        desc: "自身进入 4 秒淬毒状态：所有攻击附加流血，暴击率提升 20%。",
+        cd: 14, qi: 25, pattern: "buff", mult: 0,
+        shape: { kind: "circle", range: 2.4 },
+        envenom: { dur: 4, crit: 0.2 },
+        color: 0x6ad86a, accent: 0xe0ffb0, style: "dagger", anim: "cast",
+      },
+      {
+        id: "jueming", name: "绝命金蛇", kind: "ultimate",
+        desc: "引爆周围所有敌人身上的流血并发动终结十字刺，总倍率 3.4，附带 1.2 秒眩晕。",
+        cd: 18, qi: 45, pattern: "strike", mult: 1.7, hits: 2, interval: 0.14,
+        shape: { kind: "circle", range: 4.2 },
+        knock: 6, poise: 45, stun: 1.2, endControl: true, detonateBleed: 1.0,
+        color: 0xffd166, accent: 0xfff6d6, style: "dagger", anim: "slash",
+        shake: 0.6, hitstop: 0.06, banner: "绝 命 金 蛇",
       },
     ],
   },
@@ -882,7 +966,7 @@ const NEW_ARTS: ArtDef[] = [
    *  锦衣卫
    * ===================================================================== */
   {
-    id: "jinyiwei_yingzhuagong",
+    id: "jinyiwei_yingzhua",
     schoolId: "jinyiwei",
     name: "鹰爪功",
     tier: "advanced",
@@ -893,54 +977,135 @@ const NEW_ARTS: ArtDef[] = [
     hint: "拜入锦衣卫修习",
     skills: [
       {
-        id: "yingji", name: "鹰击式", kind: "basic",
-        desc: "双爪连挥两段，总倍率 1.2。",
-        cd: 0.6, qi: 0, pattern: "strike", mult: 0.6, hits: 2, interval: 0.08,
-        shape: { kind: "sector", range: 2.9, arc: 1.2 },
+        id: "cangying", name: "苍鹰搏兔", kind: "basic",
+        desc: "快速挥爪两段，总倍率 1.15，不耗真气。",
+        cd: 0.55, qi: 0, pattern: "strike", mult: 0.575, hits: 2, interval: 0.08,
+        shape: { kind: "sector", range: 2.9, arc: 1.25 },
         knock: 2, poise: 6, color: 0xffb84a, accent: 0xfff0c0,
         style: "claw", anim: "swipe",
       },
       {
-        id: "lieshi", name: "撕心裂肺", kind: "active",
-        desc: "欺身爪击，倍率 1.55，附加流血。",
-        cd: 4, qi: 12, pattern: "dash", mult: 1.55,
-        shape: { kind: "sector", range: 3.0, arc: 1.35 },
-        dash: 3.0, dashDur: 0.11, dashMode: "forward", hitAt: "dest",
-        knock: 5, poise: 26, bleed: 1, color: 0xffb84a, accent: 0xfff0c0,
+        id: "feizhua", name: "飞爪锁魂", kind: "active",
+        desc: "射出铁爪将远处敌人拉扯至身前，倍率 1.3，附带 0.7 秒眩晕。",
+        cd: 5, qi: 15, pattern: "pull", mult: 1.3,
+        shape: { kind: "rect", range: 9.5, width: 2.3 },
+        pull: 18, stun: 0.7, poise: 24, knock: 0,
+        color: 0xffc95a, accent: 0xfff1c2, style: "claw", anim: "cast",
+      },
+      {
+        id: "sifeng", name: "撕风裂云", kind: "active",
+        desc: "前方宽幅三道暗红爪痕挥击，倍率 1.6，附带流血。",
+        cd: 4.5, qi: 14, pattern: "strike", mult: 1.6,
+        shape: { kind: "sector", range: 4.2, arc: 2.2 },
+        knock: 6, poise: 20, bleed: 2, color: 0xd94a3a, accent: 0xffd0a0,
+        style: "claw", anim: "swipe",
+      },
+      {
+        id: "tiexue", name: "铁血擒拿", kind: "active",
+        desc: "突进抓击并猛摔地面，倍率 1.9，附带破甲与高破韧。",
+        cd: 6.5, qi: 20, pattern: "dash", mult: 1.9,
+        shape: { kind: "sector", range: 2.8, arc: 1.4 },
+        dash: 3.0, dashDur: 0.12, dashMode: "forward", hitAt: "dest",
+        knock: 12, poise: 70, armorBreak: 7,
+        color: 0xffa83a, accent: 0xfff0c0, style: "claw", anim: "slam",
+        shake: 0.3, hitstop: 0.05,
+      },
+      {
+        id: "xueyu", name: "血雨腥风", kind: "active",
+        desc: "原地旋转铁链横扫四周，倍率 1.7，击退近身敌人并撕出伤口。",
+        cd: 7, qi: 22, pattern: "strike", mult: 1.7,
+        shape: { kind: "circle", range: 3.6 },
+        knock: 13, poise: 26, bleed: 1, color: 0xe0613a, accent: 0xffe0b0,
+        style: "claw", anim: "swipe",
+      },
+      {
+        id: "yingji", name: "鹰击长空", kind: "active",
+        desc: "跃起向目标重爪扑击，倍率 2.2，对眩晕 / 拉扯目标伤害 +30%。",
+        cd: 8.5, qi: 25, pattern: "leap", mult: 2.2,
+        shape: { kind: "circle", range: 3.2 },
+        dash: 5.5, dashDur: 0.38, knock: 7, poise: 40, bonusVsControl: 1.3,
+        color: 0xffc04a, accent: 0xfff3cc, style: "claw", anim: "slam",
+      },
+      {
+        id: "tianluo", name: "天罗地网", kind: "ultimate",
+        desc: "向四周发射多道锁链，将范围内所有敌人拉至身前，倍率 2.6，眩晕 1.5 秒。",
+        cd: 16, qi: 40, pattern: "pull", mult: 2.6,
+        shape: { kind: "circle", range: 8.5 },
+        pull: 18, stun: 1.5, poise: 60, knock: 0,
+        color: 0xffb03a, accent: 0xfff6d6, style: "claw", anim: "cast",
+        shake: 0.5, hitstop: 0.05, banner: "天 罗 地 网",
+      },
+    ],
+  },
+  {
+    id: "jinyiwei_zhuihunzhua",
+    schoolId: "jinyiwei",
+    name: "追魂爪",
+    tier: "supreme",
+    requiredWeaponTypes: ["claw"],
+    motto: "追魂夺命，爪不留人",
+    style: "claw",
+    color: 0xff7a4a,
+    hint: "锦衣卫镇派武学 · 声望 100 解锁",
+    skills: [
+      {
+        id: "gouhun", name: "勾魂爪", kind: "basic",
+        desc: "双爪连环撕抓两段，总倍率 1.16，有概率叠加流血。",
+        cd: 0.5, qi: 0, pattern: "strike", mult: 0.58, hits: 2, interval: 0.07,
+        shape: { kind: "sector", range: 2.9, arc: 1.2 },
+        knock: 2, poise: 5, bleed: 1, bleedChance: 0.4,
+        color: 0xff7a4a, accent: 0xffd0a8, style: "claw", anim: "swipe",
+      },
+      {
+        id: "zhuihun", name: "追魂夺魄", kind: "active",
+        desc: "疾扑向前连抓三爪，总倍率 1.8，每段叠加流血。",
+        cd: 4.5, qi: 15, pattern: "strike", mult: 0.6, hits: 3, interval: 0.09,
+        shape: { kind: "sector", range: 3.6, arc: 1.9 },
+        knock: 4, poise: 8, bleed: 1, color: 0xff6a3a, accent: 0xffd0a8,
         style: "claw", anim: "swipe",
       },
       {
         id: "suohou", name: "锁喉擒拿", kind: "active",
-        desc: "隔空将前方敌人扣至身前，倍率 1.25，眩晕 0.8 秒。",
-        cd: 6, qi: 16, pattern: "pull", mult: 1.25,
-        shape: { kind: "rect", range: 8.0, width: 2.2 },
-        pull: 16, stun: 0.8, poise: 22, knock: 0,
-        color: 0xffc95a, accent: 0xfff1c2, style: "claw", anim: "cast",
+        desc: "铁爪锁喉将前方敌人拉扯至身前，倍率 1.4，附带 0.8 秒眩晕。",
+        cd: 5.5, qi: 16, pattern: "pull", mult: 1.4,
+        shape: { kind: "rect", range: 8.5, width: 2.2 },
+        pull: 17, stun: 0.8, poise: 24, knock: 0,
+        color: 0xff8a5a, accent: 0xffe0b8, style: "claw", anim: "cast",
       },
       {
-        id: "xuanying", name: "旋鹰掠地", kind: "active",
-        desc: "贴地旋爪一圈，倍率 1.6，叠加 2 层流血。",
-        cd: 6, qi: 18, pattern: "strike", mult: 1.6,
+        id: "yinfeng", name: "阴风透骨", kind: "active",
+        desc: "周身卷起阴风爪影 1.6 秒（4 段，每段 0.55），附带流血与迟缓。",
+        cd: 8, qi: 22, pattern: "field", mult: 0.55, hits: 4, interval: 0.4,
+        shape: { kind: "circle", range: 3.6 },
+        knock: 2, poise: 8, bleed: 1, slow: 1.5,
+        color: 0xd05a4a, accent: 0xffc0a0, style: "claw", anim: "swipe",
+      },
+      {
+        id: "suoming", name: "追魂索命", kind: "active",
+        desc: "闪至目标身后一爪穿心，倍率 2.1，对流血目标 +30%，并叠 2 层流血。",
+        cd: 7, qi: 24, pattern: "blink", mult: 2.1,
+        shape: { kind: "sector", range: 3.0, arc: 1.4 },
+        dash: 1.3, dashMode: "behind",
+        knock: 5, poise: 30, bleed: 2, bonusVsBleed: 1.3,
+        color: 0xff5a3a, accent: 0xffe0c0, style: "claw", anim: "thrust",
+        hitstop: 0.05,
+      },
+      {
+        id: "youming", name: "幽冥鬼爪", kind: "active",
+        desc: "腾空下扑，倍率 2.0，击飞 1.0 秒并撕出伤口。",
+        cd: 8, qi: 24, pattern: "leap", mult: 2.0,
         shape: { kind: "circle", range: 3.2 },
-        knock: 6, poise: 18, bleed: 2, color: 0xffb84a, accent: 0xffe9a8,
-        style: "claw", anim: "swipe",
+        dash: 4.8, dashDur: 0.38, knock: 3, poise: 36, knockup: 8.0, bleed: 1,
+        color: 0xff7040, accent: 0xffd8b8, style: "claw", anim: "slam",
       },
       {
-        id: "tiezhi", name: "铁指穿心", kind: "active",
-        desc: "重爪直取要害，倍率 2.2，破甲，对流血目标 +30%。",
-        cd: 8, qi: 24, pattern: "strike", mult: 2.2,
-        shape: { kind: "sector", range: 3.0, arc: 1.0 },
-        knock: 7, poise: 40, armorBreak: 6, bonusVsBleed: 1.3,
-        color: 0xffc04a, accent: 0xfff1c2, style: "claw", anim: "thrust",
-      },
-      {
-        id: "xueying", name: "血鹰夺魄", kind: "ultimate",
-        desc: "三记血爪连撕，每段倍率 1.1（总 3.3），叠加流血并末段击飞 1.2 秒。",
-        cd: 17, qi: 42, pattern: "strike", mult: 1.1, hits: 3, interval: 0.13,
-        shape: { kind: "sector", range: 4.6, arc: 2.2 },
-        knock: 8, poise: 34, bleed: 2, knockup: 9.6, endControl: true,
-        shake: 0.55, hitstop: 0.05, color: 0xffb03a, accent: 0xfff6d6,
-        style: "claw", anim: "swipe", banner: "血 鹰 夺 魄",
+        id: "lianyu", name: "炼狱追魂", kind: "ultimate",
+        desc: "脚下展开血狱爪阵，短暂延迟后万爪齐发：倍率 3.2，引爆流血，眩晕 1.6 秒并破甲。",
+        cd: 18, qi: 45, pattern: "delayed", mult: 3.2, delay: 0.5,
+        shape: { kind: "circle", range: 5.2 },
+        knock: 10, poise: 90, stun: 1.6, armorBreak: 8, detonateBleed: 1.2, forceCrit: true,
+        color: 0xff5a3a, accent: 0xffd8b8, style: "claw", anim: "cast",
+        shake: 0.8, hitstop: 0.06, banner: "炼 狱 追 魂",
       },
     ],
   },
@@ -971,17 +1136,17 @@ const NEW_ARTS: ArtDef[] = [
         id: "feihua", name: "飞花逐月", kind: "active",
         desc: "踏花前冲一刺，倍率 1.5，迟缓 1.5 秒。",
         cd: 4, qi: 12, pattern: "dash", mult: 1.5,
-        shape: { kind: "rect", range: 4.4, width: 0.75 },
-        dash: 3.4, dashDur: 0.12, dashMode: "forward", hitAt: "path",
+        shape: { kind: "rect", range: 4.6, width: 0.75 },
+        dash: 3.6, dashDur: 0.12, dashMode: "forward", hitAt: "path",
         knock: 4, poise: 16, slow: 1.5, color: 0xff8fb8, accent: 0xffe4ee,
         style: "petal", anim: "thrust",
       },
       {
         id: "huajian", name: "花间独舞", kind: "active",
-        desc: "旋身一剑扫开周身，倍率 1.6，迟缓 1 秒。",
+        desc: "旋身一剑扫开周身，倍率 1.6，迟缓 1.2 秒。",
         cd: 5, qi: 15, pattern: "strike", mult: 1.6,
         shape: { kind: "circle", range: 3.3 },
-        knock: 7, poise: 16, slow: 1.0, color: 0xff9ec4, accent: 0xffe4ee,
+        knock: 7, poise: 16, slow: 1.2, color: 0xff9ec4, accent: 0xffe4ee,
         style: "petal", anim: "swipe",
       },
       {
@@ -995,10 +1160,19 @@ const NEW_ARTS: ArtDef[] = [
       {
         id: "mantianhuayu", name: "漫天飞花", kind: "active",
         desc: "剑风卷起花雨 1.9 秒，五段伤害（每段 0.52），附迟缓 1 秒。",
-        cd: 8, qi: 24, pattern: "field", mult: 0.52, hits: 5, interval: 0.38,
+        cd: 8, qi: 24, pattern: "field", mult: 0.52, hits: 5, interval: 0.36,
         shape: { kind: "circle", range: 4.0 },
         knock: 2, poise: 6, slow: 1.0, color: 0xff9ec4, accent: 0xd8ffc8,
         style: "petal", anim: "cast",
+      },
+      {
+        id: "luohua", name: "落花有意", kind: "active",
+        desc: "踏花瞬至目标身后轻斩，倍率 1.9，迟缓 1.5 秒。",
+        cd: 6.5, qi: 20, pattern: "blink", mult: 1.9,
+        shape: { kind: "sector", range: 3.0, arc: 1.5 },
+        dash: 1.3, dashMode: "behind",
+        knock: 4, poise: 28, slow: 1.5, color: 0xff7aa8, accent: 0xfff0f4,
+        style: "petal", anim: "slash", hitstop: 0.04,
       },
       {
         id: "yijianfeixian", name: "一剑飞仙", kind: "ultimate",
@@ -1008,6 +1182,79 @@ const NEW_ARTS: ArtDef[] = [
         knock: 9, poise: 50, slow: 2.0, armorBreak: 6, forceCrit: true,
         shake: 0.5, hitstop: 0.05, color: 0xff8fb8, accent: 0xf0ffd8,
         style: "petal", anim: "swipe", banner: "一 剑 飞 仙",
+      },
+    ],
+  },
+  {
+    id: "junzitang_xiaoyaotui",
+    schoolId: "junzitang",
+    name: "逍遥腿法",
+    tier: "supreme",
+    requiredWeaponTypes: ["knuckles"],
+    motto: "御风逍遥，腿扫落叶",
+    style: "wind",
+    color: 0x8fe0a8,
+    hint: "君子堂镇派武学 · 声望 100 解锁",
+    skills: [
+      {
+        id: "qingfeng", name: "清风拂柳", kind: "basic",
+        desc: "连环三腿快踢，总倍率 1.14，不耗真气。",
+        cd: 0.48, qi: 0, pattern: "strike", mult: 0.38, hits: 3, interval: 0.07,
+        shape: { kind: "sector", range: 2.9, arc: 1.6 },
+        knock: 1, poise: 4, color: 0x8fe0a8, accent: 0xf2ffe0,
+        style: "wind", anim: "swipe",
+      },
+      {
+        id: "liuyun", name: "流云踢", kind: "active",
+        desc: "滑步前冲一记挑踢，倍率 1.6，将敌人踢飞 0.9 秒。",
+        cd: 3.8, qi: 12, pattern: "dash", mult: 1.6,
+        shape: { kind: "sector", range: 2.9, arc: 1.5 },
+        dash: 3.0, dashDur: 0.16, dashMode: "forward", hitAt: "dest",
+        knock: 2, poise: 24, knockup: 7.6, color: 0x8fe0a8, accent: 0xffffff,
+        style: "wind", anim: "thrust",
+      },
+      {
+        id: "huifeng", name: "回风扫叶", kind: "active",
+        desc: "旋身横扫一圈，倍率 1.6，击退并迟缓 1.2 秒。",
+        cd: 5, qi: 15, pattern: "strike", mult: 1.6,
+        shape: { kind: "circle", range: 3.4 },
+        knock: 8, poise: 18, slow: 1.2, color: 0x7ed899, accent: 0xf2ffe0,
+        style: "wind", anim: "swipe",
+      },
+      {
+        id: "lingbo", name: "凌波微步", kind: "active",
+        desc: "踏波绕至目标身后一记回旋踢，倍率 1.75。",
+        cd: 5.5, qi: 16, pattern: "blink", mult: 1.75,
+        shape: { kind: "sector", range: 3.0, arc: 1.6 },
+        dash: 1.4, dashMode: "behind",
+        knock: 4, poise: 22, color: 0x9fe8b8, accent: 0xffffff,
+        style: "wind", anim: "swipe",
+      },
+      {
+        id: "tashan", name: "踏山裂石", kind: "active",
+        desc: "腾空重踏落地，倍率 2.15，破甲并高削韧。",
+        cd: 8, qi: 24, pattern: "leap", mult: 2.15,
+        shape: { kind: "circle", range: 3.0 },
+        dash: 5.0, dashDur: 0.4, knock: 10, poise: 60, armorBreak: 6,
+        color: 0x6ed08a, accent: 0xf2ffe0, style: "wind", anim: "slam",
+        shake: 0.4, hitstop: 0.05,
+      },
+      {
+        id: "fengjuan", name: "风卷残云", kind: "active",
+        desc: "旋身连环扫腿 1.6 秒（5 段，每段 0.55），将周围敌人卷入腿风。",
+        cd: 8.5, qi: 25, pattern: "field", mult: 0.55, hits: 5, interval: 0.32,
+        shape: { kind: "circle", range: 3.6 },
+        knock: 2, poise: 8, pull: 5, color: 0x7ed899, accent: 0xffffff,
+        style: "wind", anim: "swipe",
+      },
+      {
+        id: "xiaoyao", name: "逍遥游", kind: "ultimate",
+        desc: "御风腾空连环四腿（总倍率 3.4），末段将敌人击飞 1.2 秒。",
+        cd: 18, qi: 45, pattern: "strike", mult: 0.85, hits: 4, interval: 0.11,
+        shape: { kind: "sector", range: 4.6, arc: 2.6 },
+        knock: 6, poise: 30, knockup: 10, endControl: true,
+        color: 0x7fd8a0, accent: 0xffffff, style: "wind", anim: "swipe",
+        shake: 0.55, hitstop: 0.05, banner: "逍 遥 游",
       },
     ],
   },
@@ -1028,8 +1275,8 @@ const NEW_ARTS: ArtDef[] = [
     skills: [
       {
         id: "zhuifeng", name: "追风三刀", kind: "basic",
-        desc: "疾风三连斩，总倍率 1.14。",
-        cd: 0.5, qi: 0, pattern: "strike", mult: 0.38, hits: 3, interval: 0.07,
+        desc: "疾风三连斩，总倍率 1.14，不耗真气。",
+        cd: 0.48, qi: 0, pattern: "strike", mult: 0.38, hits: 3, interval: 0.06,
         shape: { kind: "sector", range: 3.0, arc: 1.3 },
         knock: 1, poise: 4, color: 0xff6a4a, accent: 0xffd6a0,
         style: "blade", anim: "slash",
@@ -1039,7 +1286,7 @@ const NEW_ARTS: ArtDef[] = [
         desc: "疾掠而过，倍率 1.5，附加流血。",
         cd: 3.8, qi: 10, pattern: "dash", mult: 1.5,
         shape: { kind: "rect", range: 4.8, width: 0.8 },
-        dash: 4.2, dashDur: 0.12, dashMode: "forward", hitAt: "path",
+        dash: 4.2, dashDur: 0.11, dashMode: "forward", hitAt: "path",
         knock: 3, poise: 14, bleed: 1, color: 0xff5a3a, accent: 0xffd0a0,
         style: "blade", anim: "thrust",
       },
@@ -1068,6 +1315,14 @@ const NEW_ARTS: ArtDef[] = [
         style: "blade", anim: "swipe",
       },
       {
+        id: "kuangxue", name: "狂血刀意", kind: "active",
+        desc: "刀意狂涌 5 秒：攻击提升 25%，并回复 8% 气血。",
+        cd: 15, qi: 20, pattern: "buff", mult: 0,
+        shape: { kind: "circle", range: 2.4 },
+        atkBuff: { dur: 5, mul: 0.25 }, healPct: 0.08,
+        color: 0xff5a3a, accent: 0xffc8a0, style: "blade", anim: "cast",
+      },
+      {
         id: "zhuifengzhuyue", name: "追风逐月", kind: "ultimate",
         desc: "连环四刀追魂，每段倍率 0.85（总 3.4），叠加流血并眩晕 1.2 秒。",
         cd: 17, qi: 42, pattern: "strike", mult: 0.85, hits: 4, interval: 0.1,
@@ -1075,6 +1330,78 @@ const NEW_ARTS: ArtDef[] = [
         knock: 8, poise: 30, bleed: 2, stun: 1.2, endControl: true,
         shake: 0.55, hitstop: 0.05, color: 0xff4a3a, accent: 0xffe0c0,
         style: "blade", anim: "slash", banner: "追 风 逐 月",
+      },
+    ],
+  },
+  {
+    id: "jilegu_duoming13",
+    schoolId: "jilegu",
+    name: "夺命十三剑",
+    tier: "supreme",
+    requiredWeaponTypes: ["sword"],
+    motto: "十三剑出，夺命无悔",
+    style: "blade",
+    color: 0xff3a2a,
+    hint: "极乐谷镇派武学 · 声望 100 解锁",
+    skills: [
+      {
+        id: "duoming", name: "夺命连环", kind: "basic",
+        desc: "夺命三剑连环递出，总倍率 1.2，有概率叠加流血。",
+        cd: 0.46, qi: 0, pattern: "strike", mult: 0.4, hits: 3, interval: 0.06,
+        shape: { kind: "sector", range: 3.2, arc: 1.4 },
+        knock: 1, poise: 5, bleed: 1, bleedChance: 0.35,
+        color: 0xff3a2a, accent: 0xffe0c0, style: "blade", anim: "slash",
+      },
+      {
+        id: "zhuihun", name: "追魂一剑", kind: "active",
+        desc: "疾步前刺，倍率 1.55，附加流血。",
+        cd: 3.6, qi: 10, pattern: "dash", mult: 1.55,
+        shape: { kind: "rect", range: 4.8, width: 0.8 },
+        dash: 4.0, dashDur: 0.11, dashMode: "forward", hitAt: "path",
+        knock: 3, poise: 14, bleed: 1, color: 0xff4a30, accent: 0xffd8b0,
+        style: "blade", anim: "thrust",
+      },
+      {
+        id: "suoming", name: "索命三连", kind: "active",
+        desc: "回身三剑连斩，总倍率 1.86，每段叠加流血。",
+        cd: 5, qi: 16, pattern: "strike", mult: 0.62, hits: 3, interval: 0.08,
+        shape: { kind: "sector", range: 3.4, arc: 1.6 },
+        knock: 4, poise: 10, bleed: 1, color: 0xff4630, accent: 0xffd8b0,
+        style: "blade", anim: "slash",
+      },
+      {
+        id: "xuejian", name: "血剑回环", kind: "active",
+        desc: "旋身回环一剑，倍率 1.75，击退并叠 2 层流血。",
+        cd: 6, qi: 18, pattern: "strike", mult: 1.75,
+        shape: { kind: "circle", range: 3.5 },
+        knock: 8, poise: 20, bleed: 2, color: 0xe83a2a, accent: 0xffc8a8,
+        style: "blade", anim: "swipe",
+      },
+      {
+        id: "renjian", name: "人剑合一", kind: "active",
+        desc: "剑意护体 2.5 秒（减伤 30%），5 秒内攻击提升 20%，并震开近身敌人。",
+        cd: 14, qi: 24, pattern: "buff", mult: 0,
+        shape: { kind: "circle", range: 2.6 },
+        guard: { dur: 2.5, dr: 0.3 }, atkBuff: { dur: 5, mul: 0.2 }, shove: 10,
+        color: 0xff5a4a, accent: 0xffd0a8, style: "blade", anim: "cast",
+      },
+      {
+        id: "juesha", name: "十三绝杀", kind: "active",
+        desc: "纵身跃斩，倍率 2.2，附带破甲与流血。",
+        cd: 8.5, qi: 26, pattern: "leap", mult: 2.2,
+        shape: { kind: "circle", range: 3.2 },
+        dash: 5.2, dashDur: 0.38, knock: 8, poise: 50, bleed: 2, armorBreak: 6,
+        color: 0xff4a3a, accent: 0xffe0c0, style: "blade", anim: "slam",
+        shake: 0.4, hitstop: 0.05,
+      },
+      {
+        id: "shisanjian", name: "夺命十三剑", kind: "ultimate",
+        desc: "十三道夺命剑影连环斩落（4 段，总倍率 3.2），必定暴击，末段眩晕 1.2 秒并破甲。",
+        cd: 18, qi: 45, pattern: "strike", mult: 0.8, hits: 4, interval: 0.08,
+        shape: { kind: "sector", range: 4.8, arc: 2.4 },
+        knock: 8, poise: 35, bleed: 2, armorBreak: 8, stun: 1.2, endControl: true,
+        forceCrit: true, color: 0xff2a1a, accent: 0xffe8d0, style: "blade", anim: "slash",
+        shake: 0.6, hitstop: 0.05, banner: "夺 命 十 三 剑",
       },
     ],
   },
@@ -1118,6 +1445,15 @@ const NEW_ARTS: ArtDef[] = [
         shape: { kind: "circle", range: 3.4 },
         knock: 3, poise: 22, knockup: 8.4, slow: 1.5, color: 0xcdefff, accent: 0xffffff,
         style: "ice", anim: "slash",
+      },
+      {
+        id: "hanfeng", name: "寒锋掠影", kind: "active",
+        desc: "瞬至目标身后一剑封脉，倍率 1.9，破甲并迟缓 1.5 秒。",
+        cd: 6.5, qi: 20, pattern: "blink", mult: 1.9,
+        shape: { kind: "sector", range: 3.0, arc: 1.5 },
+        dash: 1.3, dashMode: "behind",
+        knock: 5, poise: 30, armorBreak: 6, slow: 1.5,
+        color: 0xaee8ff, accent: 0xffffff, style: "ice", anim: "slash", hitstop: 0.04,
       },
       {
         id: "bingfeng", name: "冰封三尺", kind: "active",
@@ -1192,11 +1528,20 @@ const NEW_ARTS: ArtDef[] = [
       },
       {
         id: "guixi", name: "龟息养气", kind: "active",
-        desc: "伏气养元 2.5 秒：回复 16% 气血，减伤 25%。",
+        desc: "伏气养元 2.5 秒：回复 16% 气血，减伤 30%。",
         cd: 14, qi: 24, pattern: "buff", mult: 0,
         shape: { kind: "circle", range: 2.4 },
-        guard: { dur: 2.5, dr: 0.25 }, healPct: 0.16,
+        guard: { dur: 2.5, dr: 0.3 }, healPct: 0.16,
         color: 0xffe08a, accent: 0xfff6d6, style: "claw", anim: "cast",
+      },
+      {
+        id: "qianjun", name: "千钧指", kind: "active",
+        desc: "凌空下压一指点落，倍率 2.1，破甲并高削韧。",
+        cd: 8, qi: 24, pattern: "leap", mult: 2.1,
+        shape: { kind: "circle", range: 3.0 },
+        dash: 4.8, dashDur: 0.38, knock: 9, poise: 55, armorBreak: 6,
+        color: 0xffc94a, accent: 0xfff3cc, style: "claw", anim: "slam",
+        shake: 0.4, hitstop: 0.05,
       },
       {
         id: "wanzhi", name: "万指朝宗", kind: "ultimate",
@@ -1230,31 +1575,16 @@ const RESERVED_ARTS: ArtDef[] = [
     requiredWeaponTypes: ["spear"], motto: "棒起哭丧，招式诡奇", style: "bamboo", color: 0x6ee08a,
     playable: false, hint: "丐帮代表棒法 · 招式将在后续批次开放（可先修《莲花掌》）", skills: [],
   },
-  {
-    id: "tangmen_jinsheci", schoolId: "tangmen", name: "金蛇刺", tier: "supreme",
-    requiredWeaponTypes: ["dagger"], motto: "金蛇吐信，见血无痕", style: "dagger", color: 0xffd166,
-    playable: false, hint: "唐门镇派武学 · 声望达标后开放（后续批次实装）", skills: [],
-  },
-  {
-    id: "jinyiwei_zhuihunzhua", schoolId: "jinyiwei", name: "追魂爪", tier: "supreme",
-    requiredWeaponTypes: ["claw"], motto: "追魂夺命，爪不留人", style: "claw", color: 0xff7a4a,
-    playable: false, hint: "锦衣卫镇派武学 · 声望达标后开放（后续批次实装）", skills: [],
-  },
-  {
-    id: "junzitang_xiaoyaotui", schoolId: "junzitang", name: "逍遥腿法", tier: "supreme",
-    requiredWeaponTypes: ["knuckles"], motto: "御风逍遥，腿扫落叶", style: "petal", color: 0xd8ffc8,
-    playable: false, hint: "君子堂镇派武学 · 声望达标后开放（后续批次实装）", skills: [],
-  },
-  {
-    id: "jilegu_duoming13", schoolId: "jilegu", name: "夺命十三剑", tier: "supreme",
-    requiredWeaponTypes: ["sword"], motto: "十三剑出，夺命无悔", style: "blade", color: 0xff4a3a,
-    playable: false, hint: "极乐谷镇派武学 · 声望达标后开放（后续批次实装）", skills: [],
-  },
 ];
 
 export const ARTS: ArtDef[] = [...LEGACY_ARTS, ...NEW_ARTS, ...RESERVED_ARTS];
 
 export const ART_BY_ID: Record<string, MartialArtSet> = Object.fromEntries(ARTS.map((a) => [a.id, a]));
+
+/** 旧版套路 id → 现行 id（读档迁移用：鹰爪功在第二批实装时规范为 jinyiwei_yingzhua） */
+export const LEGACY_ART_ALIASES: Record<string, ArtId> = {
+  jinyiwei_yingzhuagong: "jinyiwei_yingzhua",
+};
 
 export const ALL_ART_IDS: ArtId[] = ARTS.map((a) => a.id);
 
@@ -1293,7 +1623,7 @@ export const SCHOOLS: SchoolDef[] = [
   },
   {
     id: "jinyiwei", name: "锦衣卫", motto: "鹰犬天下，诏狱森然", color: 0xffb84a,
-    starterArtIds: ["jinyiwei_yingzhuagong"], supremeArtId: "jinyiwei_zhuihunzhua", repThreshold: 100,
+    starterArtIds: ["jinyiwei_yingzhua"], supremeArtId: "jinyiwei_zhuihunzhua", repThreshold: 100,
   },
   {
     id: "junzitang", name: "君子堂", motto: "落英飞花，剑胆琴心", color: 0xff9ec4,

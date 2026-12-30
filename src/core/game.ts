@@ -579,6 +579,7 @@ export class Game {
     this.player.artGuardT = 0;
     this.player.artGuardDr = 0;
     this.player.artPoiseT = 0;
+    this.player.artVenomT = 0;
     this.player.refreshStats();
     (this.player.rig.aura.material as THREE.Material).opacity = 0;
   }
@@ -977,9 +978,9 @@ export class Game {
     return v;
   }
 
-  /** 暴击判定：惊雷诀对眩晕/浮空目标追加暴击率 */
-  rollCrit(e?: Enemy): boolean {
-    let chance = this.player.stats.crit;
+  /** 暴击判定：惊雷诀对眩晕/浮空目标追加暴击率；bonus 为招式临时暴击加成（淬毒等） */
+  rollCrit(e?: Enemy, bonus = 0): boolean {
+    let chance = this.player.stats.crit + bonus;
     if (e && (e.status.stunned || e.status.airborne)) {
       chance += thunderCrit(rpgStore.getState());
     }

@@ -285,6 +285,7 @@ export class WuxiaUI {
     if (fx.ARMOR_BREAK) tags.push(`<span class="st break">破甲</span>`);
     if ((p.artGuardT ?? 0) > 0) tags.push(`<span class="st guard">护 ${p.artGuardT.toFixed(1)}</span>`);
     if ((p.artAtkT ?? 0) > 0) tags.push(`<span class="st buff">攻 +${Math.round((p.artAtkMul ?? 0) * 100)}%</span>`);
+    if ((p.artVenomT ?? 0) > 0) tags.push(`<span class="st venom">毒 ${p.artVenomT.toFixed(1)}</span>`);
     const key = tags.join("");
     if (key !== this.lastStatusKey) {
       this.lastStatusKey = key;

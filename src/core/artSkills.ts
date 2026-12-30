@@ -42,18 +42,25 @@ interface HitFlags {
 function applyDamage(game: Game, move: ArtMove, e: Enemy, mult: number, snowMul: number, flags: HitFlags): void {
   const p = game.player;
   const st = e.status;
+  const venom = (p.artVenomT ?? 0) > 0;
   let dmg = T(game, mult * snowMul);
   if (flags.extraMul && flags.extraMul !== 1) dmg *= flags.extraMul;
   if (move.bonusVsBleed && st?.has?.("BLEED")) dmg *= move.bonusVsBleed;
   if (move.bonusVsAir && st?.airborne) dmg *= move.bonusVsAir;
+  if (move.bonusVsControl && (st?.has?.("STUN") || st?.has?.("PULL") || st?.has?.("KNOCKUP"))) {
+    dmg *= move.bonusVsControl;
+  }
 
   // 引爆流血：额外伤害在命中后结算，并清除流血
   const bleeding = Boolean(st?.has?.("BLEED"));
   const detonate = move.detonateBleed && bleeding ? T(game, move.detonateBleed * snowMul) * (flags.extraMul ?? 1) : 0;
 
-  const bleed =
+  // 淬毒（千蛛万毒）：所有攻击附加流血；暴击率加成在 game.rollCrit 里结算
+  const moveBleed =
     move.bleed && (move.bleedChance === undefined || Math.random() < move.bleedChance) ? move.bleed : undefined;
-  const crit = move.forceCrit || (game.rollCrit ? game.rollCrit(e) : false);
+  const bleed = moveBleed ?? (venom ? 1 : undefined);
+  const critBonus = venom ? p.artVenomCrit ?? 0.2 : 0;
+  const crit = move.forceCrit || (game.rollCrit ? game.rollCrit(e, critBonus) : false);
 
   game.enemies.damage(e, dmg, {
     crit,
@@ -225,6 +232,12 @@ function fxCircle(game: Game, move: ArtMove, center: THREE.Vector3, facing: numb
     fx.spark(center.clone().setY(oy + 1.0), 16, 0xffc0d8, 5, 1.4, 1.0, 6);
     if (heavy) fx.ring(center, 0.4, s.range * 0.8, 0xffd6e6, 0.5);
   }
+  if (move.style === "wind") {
+    // 腿风：两道交错回旋的青白气弧
+    for (let k = 0; k < 2; k++) {
+      fx.sweep(center, facing + k * Math.PI + hitIdx * 0.5, s.range * 0.92, 2.6, k % 2 ? accent : color, dur * 0.9, k % 2 ? -0.18 : 0.18);
+    }
+  }
 }
 
 function fxRect(game: Game, move: ArtMove, origin: THREE.Vector3, facing: number): void {
@@ -308,6 +321,18 @@ function fxField(game: Game, move: ArtMove, origin: THREE.Vector3, facing: numbe
     fx.ring(origin, 0.5, s.range, color, 0.45);
     fx.sweep(origin, ang, s.range, TAU * 0.8, color, 0.38, 0.18);
     fx.seal(origin, s.range * 0.55, accent, 0.4);
+  } else if (move.style === "dart") {
+    // 暗器雨：自上方坠落的细针 + 落点涟漪
+    for (let k = 0; k < 4; k++) {
+      const a = facing + idx * 1.7 + k * (TAU / 4);
+      const r = (0.3 + 0.18 * k) * s.range * 0.8;
+      const x = origin.x + Math.cos(a) * r, z = origin.z + Math.sin(a) * r;
+      const gy = groundY(game, x, z);
+      fx.slashLine(new THREE.Vector3(x, gy + 4.6, z), new THREE.Vector3(x, gy + 0.1, z), k % 2 ? color : accent, 0.22);
+    }
+    fx.ring(origin, 0.3, s.range, color, 0.34);
+    fx.seal(origin, s.range * 0.55, accent, 0.4);
+    fx.spark(origin.clone().setY(oy + 0.6), 8, accent, 5, 0.5, 1.0);
   } else {
     fx.ring(origin, 0.4, s.range, color, 0.4);
     fx.seal(origin, s.range * (0.45 + 0.12 * (idx % 2)), accent, 0.45);
@@ -462,14 +487,27 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
 
     /* ---------------- 持续气场（跟随自身/身前） ---------------- */
     case "field": {
+      // atAim：落点在准星指向的地面区域（夹到 aimRange 内），整段气场固定在落点
+      let center: THREE.Vector3 | null = null;
+      if (move.atAim) {
+        const aim = game.aimPoint ? game.aimPoint.clone() : p.pos.clone().addScaledVector(facingDir(facing), 4);
+        const delta = aim.clone().sub(p.pos).setY(0);
+        const maxD = move.aimRange ?? 5.5;
+        if (delta.length() > maxD) delta.setLength(maxD);
+        center = p.pos.clone().add(delta);
+        center.y = groundY(game, center.x, center.z);
+        game.effects?.seal?.(center, move.shape.range, move.accent ?? move.color, 0.55);
+        game.effects?.ring?.(center, 0.4, move.shape.range, move.color, 0.45);
+      }
       for (let i = 0; i < hits; i++) {
         game.scheduler.after(windup + i * interval, () => {
           if (p.dead) return;
-          const origin = p.pos.clone();
+          const origin = center ? center.clone() : p.pos.clone();
           origin.y = groundY(game, origin.x, origin.z);
+          const shape = center ? { ...move.shape, offset: 0 } : move.shape;
           fxField(game, move, origin, facing, i, hits);
           const pullTo = move.pull ? origin.clone() : undefined;
-          hitByShape(game, move, origin, facing, move.shape, { snowMul, allowControl: true, pullTo });
+          hitByShape(game, move, origin, facing, shape, { snowMul, allowControl: true, pullTo });
         });
       }
       break;
@@ -599,7 +637,18 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
     /* ---------------- 拉扯 ---------------- */
     case "pull": {
       const dir = facingDir(facing);
-      game.effects?.seal?.(p.pos, 2.2, move.accent ?? move.color, 0.55);
+      if (move.shape.kind === "circle") {
+        // 天罗地网：以自身为圆心的多道锁链齐发
+        game.effects?.ring?.(p.pos, 0.5, move.shape.range, move.color, 0.5);
+        game.effects?.seal?.(p.pos, Math.max(2.6, move.shape.range * 0.45), move.accent ?? move.color, 0.6);
+        for (let k = 0; k < 6; k++) {
+          const a = facing + k * (TAU / 6);
+          game.effects?.sweep?.(p.pos, a, move.shape.range * 0.9, 0.24, k % 2 ? move.accent ?? move.color : move.color, 0.34, 0.1);
+        }
+      } else {
+        game.effects?.seal?.(p.pos, 2.2, move.accent ?? move.color, 0.55);
+      }
+      if (move.kind === "ultimate") game.screenShake?.(move.shake ?? 0.35);
       game.scheduler.after(0.08, () => {
         if (p.dead) return;
         const origin = p.pos.clone();
@@ -686,6 +735,7 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
         dashMover(game, from, dest, move.dashDur ?? 0.16, move.color, facing);
         startDelay += 0.1;
       }
+      if (move.whirl) game.screenShake?.(0.2);
       for (let i = 0; i < shots; i++) {
         game.scheduler.after(startDelay + i * gap, () => {
           if (p.dead) return;
@@ -698,16 +748,33 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
           if (move.stun) extra.stun = move.stun;
           if (move.knockup) extra.knockup = move.knockup;
           if (move.slow) extra.slow = move.slow;
-          if (move.bleed) extra.bleed = move.bleed;
+          if (move.bleed && (move.bleedChance === undefined || Math.random() < move.bleedChance)) extra.bleed = move.bleed;
+          else if ((p.artVenomT ?? 0) > 0) extra.bleed = 1; // 淬毒：飞镖同样附加流血
           if (move.armorBreak) extra.armorBreak = move.armorBreak;
           if (move.poise) extra.poise = move.poise;
           if (move.forceCrit) extra.forceCrit = true;
-          const proj = game.projectiles?.spawnShuriken(from, dir, speed, dmg, (e) => {
+          // 命中回调：火花 + 滞留旋风镖的多段切割
+          const onHit = (e: Enemy) => {
             game.effects?.spark?.(e.pos.clone().setY(enemyY(game, e) + 1.1), 5, move.accent ?? move.color, 5, 0.6, 0.9);
-          }, extra);
+            if (!move.whirl) return;
+            const cutGap = move.interval ?? 0.11;
+            for (let k = 1; k <= move.whirl; k++) {
+              game.scheduler.after(k * cutGap, () => {
+                if (p.dead || e.state === "dead") return;
+                const c = e.pos.clone();
+                c.y = groundY(game, c.x, c.z);
+                const cut: HitShape = { kind: "circle", range: 2.4, offset: 0 };
+                game.effects?.ring?.(c, 0.3, 2.4, move.color, 0.3);
+                game.effects?.sweep?.(c, facing + k * 1.15, 2.4, 3.8, move.accent ?? move.color, 0.24, k % 2 ? 0.16 : -0.16);
+                game.effects?.cross?.(c.clone().setY((c.y ?? 0) + 1.15), facing + k * 0.6, move.accent ?? move.color, 1.25);
+                hitByShape(game, move, c, facing, cut, { snowMul, allowControl: true });
+              });
+            }
+          };
+          const proj = game.projectiles?.spawnShuriken(from, dir, speed, dmg, onHit, extra);
           if (proj && move.pierce) proj.pierce = Math.max(proj.pierce ?? 0, move.pierce);
-          game.effects?.ring?.(new THREE.Vector3(p.pos.x, (p.pos.y ?? 0) + 1.05, p.pos.z), 0.12, 0.75, move.color, 0.2);
-          game.effects?.spark?.(from, 4, move.accent ?? move.color, 4, 0.3, 0.8);
+          game.effects?.ring?.(new THREE.Vector3(p.pos.x, (p.pos.y ?? 0) + 1.05, p.pos.z), 0.12, move.whirl ? 1.3 : 0.75, move.color, 0.2);
+          game.effects?.spark?.(from, move.whirl ? 10 : 4, move.accent ?? move.color, move.whirl ? 6 : 4, 0.3, 0.8);
         });
       }
       game.audio?.slash?.(0.6, 1.9);
@@ -759,6 +826,14 @@ function performMove(game: Game, art: ArtDef, move: ArtMove, opts: { isBasic: bo
           p.artAtkMul = move.atkBuff.mul;
           p.refreshStats?.();
           showAura(game, Math.min(2.2, move.atkBuff.dur), 0xffc76a, 1.4);
+        }
+        if (move.envenom) {
+          // 淬毒（千蛛万毒）：所有攻击附加流血 + 暴击率提升
+          p.artVenomT = Math.max(p.artVenomT ?? 0, move.envenom.dur);
+          p.artVenomCrit = move.envenom.crit;
+          showAura(game, Math.min(2.4, move.envenom.dur), 0x7fe07a, 1.35);
+          game.effects?.ring?.(center, 0.4, 2.2, 0x7fe07a, 0.5);
+          game.effects?.spark?.(center.clone().setY((center.y ?? 0) + 1.1), 12, 0x9dff8a, 5, 0.9, 1.1);
         }
         game.effects?.seal?.(center, Math.max(1.8, move.shape.range * 0.9), accent, 0.7);
         game.effects?.ring?.(center, 0.4, Math.max(2.0, move.shape.range), move.color, 0.55);
